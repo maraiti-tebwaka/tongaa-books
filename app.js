@@ -7,7 +7,7 @@
  *  - If a saved field must change shape, raise SCHEMA and add a step to migrate().
  */
 'use strict';
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.3.1';
 const SCHEMA = 1;
 const COLS = ['settings', 'services', 'clients', 'jobs', 'quotes', 'invoices', 'payments', 'expenses', 'tithes'];
 const P = 'tb1.';
@@ -555,7 +555,7 @@ function docHTML(kind, d) {
     ${d.terms ? `<div class="doc-box"><h4>Terms</h4>${esc(d.terms)}</div>` : ''}`;
   }
   return `<article class="doc" id="doc">
-    <div class="doc-head"><img src="logo.jpg" alt="${esc(s.bizName)}"><div class="doc-title"><h1>${label}</h1>${meta}</div></div>
+    <div class="doc-head"><img src="logo.png" alt="${esc(s.bizName)}"><div class="doc-title"><h1>${label}</h1>${meta}</div></div>
     <div class="doc-body">
       <div class="doc-parties"><div><h4>From</h4><p><b>${esc(s.bizName)}</b>${s.owner ? '<br>' + esc(s.owner) : ''}<br>${from}</p></div>
       <div><h4>${kind === 'receipt' ? 'Received from' : kind === 'quote' ? 'Prepared for' : 'Bill to'}</h4><p><b>${esc(d.clientName || c.name || '')}</b>${to ? '<br>' + to : ''}</p></div></div>
@@ -682,7 +682,7 @@ function vGrowth() {
   const tIn = sum(inc, v => v), tOut = sum(out, v => v), target = num(s.targets[y]);
   const max = Math.max(1, ...inc, ...out);
   const W = 340, H = 150, bw = 10;
-  const bars = inc.map((v, i) => { const x = 8 + i * 27.5, hi = v / max * (H - 24), ho = out[i] / max * (H - 24); return `<rect x="${x}" y="${H - 16 - hi}" width="${bw}" height="${hi}" rx="2" fill="#E3A72F"><title>${MON[i]} income ${money(v)}</title></rect><rect x="${x + bw + 1}" y="${H - 16 - ho}" width="${bw}" height="${ho}" rx="2" fill="#0E1B2C"><title>${MON[i]} expenses ${money(out[i])}</title></rect><text x="${x + bw}" y="${H - 3}" font-size="9" text-anchor="middle" fill="#677384">${MON[i][0]}</text>`; }).join('');
+  const bars = inc.map((v, i) => { const x = 8 + i * 27.5, hi = v / max * (H - 24), ho = out[i] / max * (H - 24); return `<rect x="${x}" y="${H - 16 - hi}" width="${bw}" height="${hi}" rx="2" fill="#4A7FB5"><title>${MON[i]} income ${money(v)}</title></rect><rect x="${x + bw + 1}" y="${H - 16 - ho}" width="${bw}" height="${ho}" rx="2" fill="#1A2433"><title>${MON[i]} expenses ${money(out[i])}</title></rect><text x="${x + bw}" y="${H - 3}" font-size="9" text-anchor="middle" fill="#6B7686">${MON[i][0]}</text>`; }).join('');
   const bySvc = {};
   all('invoices').filter(i => !i.void && (i.date || '').startsWith(y)).forEach(i => docCalc(i).items.forEach(it => { const k = it.name || 'Other'; bySvc[k] = r2((bySvc[k] || 0) + it.amount); }));
   const byClient = {}; pays.forEach(p => { const k = p.clientName || p.what || 'Other'; byClient[k] = r2((byClient[k] || 0) + num(p.amount)); });
@@ -696,7 +696,7 @@ function vGrowth() {
     <div class="stat"><div class="k">Profit</div><div class="v">${money0(tIn - tOut)}</div></div>
     <div class="stat tithe"><div class="k">Tithe given</div><div class="v">${money0(sum(gifts, 'amount'))}</div></div><div class="stat"><div class="k">Jobs delivered</div><div class="v">${jobsDone}</div></div></div>
   ${target ? `<div class="card" style="margin-top:10px"><div class="row between"><b>Target ${money0(target)}</b><span class="small muted">${Math.round(tIn / target * 100)}%</span></div><div class="bar" style="margin-top:6px"><span style="width:${Math.min(100, tIn / target * 100)}%"></span></div></div>` : ''}
-  <div class="split" style="margin-top:10px"><div class="card" style="margin:0"><div class="row" style="gap:14px;font-size:13px"><span><b style="color:#E3A72F">■</b> Income</span><span><b>■</b> Expenses</span></div>
+  <div class="split" style="margin-top:10px"><div class="card" style="margin:0"><div class="row" style="gap:14px;font-size:13px"><span><b style="color:#4A7FB5">■</b> Income</span><span><b>■</b> Expenses</span></div>
     <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Income and expenses by month">${bars}</svg></div>
   <div class="card" style="margin:0"><table class="t"><thead><tr><th>Month</th><th class="n">In</th><th class="n">Out</th><th class="n">Profit</th></tr></thead><tbody>
   ${inc.map((v, i) => v || out[i] ? `<tr><td>${MONTH[i]}</td><td class="n">${money0(v)}</td><td class="n">${money0(out[i])}</td><td class="n">${money0(v - out[i])}</td></tr>` : '').join('') || '<tr><td colspan="4" class="muted">No money recorded in ' + esc(y) + '.</td></tr>'}
@@ -1140,7 +1140,7 @@ let hiddenAt = 0;
 function lockScreen() {
   if (!LS.get('pin', null) || $('#lock')) return;
   const o = document.createElement('div'); o.className = 'overlay'; o.id = 'lock';
-  o.innerHTML = `<form class="box" autocomplete="off"><img src="logo.jpg" alt=""><h3>Enter your PIN</h3><input type="password" class="pinput" inputmode="numeric" pattern="[0-9]*" maxlength="6" autofocus><button class="btn primary block" style="margin-top:10px">Unlock</button><p class="small muted">Forgot it? Clear this site's data in the browser settings, then sign in again. Your records are safe in the Google Sheet.</p></form>`;
+  o.innerHTML = `<form class="box" autocomplete="off"><img src="logo.png" alt=""><h3>Enter your PIN</h3><input type="password" class="pinput" inputmode="numeric" pattern="[0-9]*" maxlength="6" autofocus><button class="btn primary block" style="margin-top:10px">Unlock</button><p class="small muted">Forgot it? Clear this site's data in the browser settings, then sign in again. Your records are safe in the Google Sheet.</p></form>`;
   document.body.appendChild(o);
   const f = $('form', o), i = $('input', o); setTimeout(() => i.focus(), 50);
   f.onsubmit = async e => { e.preventDefault(); if (await sha(i.value) === LS.get('pin', '')) o.remove(); else { f.classList.remove('shake'); void f.offsetWidth; f.classList.add('shake'); i.value = ''; } };
@@ -1150,7 +1150,7 @@ function showLogin(msg) {
   if ($('#login')) { if (msg) $('#loginmsg').textContent = msg; return; }
   const o = document.createElement('div'); o.className = 'overlay'; o.id = 'login';
   const ready = SHEET_URL && CLIENT_ID;
-  o.innerHTML = `<div class="box"><img src="logo.jpg" alt=""><h3 style="margin:6px 0 4px">Tongaa Books</h3>
+  o.innerHTML = `<div class="box"><img src="logo.png" alt=""><h3 style="margin:6px 0 4px">Tongaa Books</h3>
     <p class="small muted" style="margin:0 0 14px">Sign in with the Google account of Maraiti or Baorina.</p>
     ${ready ? '<div id="gbtn" style="display:flex;justify-content:center;min-height:44px"></div>' : '<div class="banner red"><div><b>Setup not finished</b>config.js needs the Google Sheet link and the Google Client ID.</div></div>'}
     <p class="small" id="loginmsg" style="color:var(--red);min-height:18px;margin:10px 0 0">${esc(msg || '')}</p>
