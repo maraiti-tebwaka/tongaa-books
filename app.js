@@ -7,7 +7,7 @@
  *  - If a saved field must change shape, raise SCHEMA and add a step to migrate().
  */
 'use strict';
-const APP_VERSION = '2.3.1';
+const APP_VERSION = '2.4.0';
 const SCHEMA = 1;
 const COLS = ['settings', 'services', 'clients', 'jobs', 'quotes', 'invoices', 'payments', 'expenses', 'tithes'];
 const P = 'tb1.';
@@ -624,10 +624,10 @@ function vDoc(kind, id) {
     : (d.void ? `<button class="btn small" data-act="void" data-c="payments" data-id="${esc(id)}" data-v="0">Restore payment</button>` : `<button class="btn small danger" data-act="void" data-c="payments" data-id="${esc(id)}" data-v="1">Void this payment</button>`);
   return `${backBtn('Sales', fb)}<h1 class="page noprint">${esc(kind === 'receipt' ? d.receiptNo : d.number)}</h1>
     <div class="docwrap"><div class="docside noprint">${top}
-    <div class="actions">${acts}<button class="btn" data-act="print" data-kind="${kind}" data-id="${esc(id)}">Print / PDF</button><button class="btn" data-act="share" data-kind="${kind}" data-id="${esc(id)}">Share text</button></div>
+    <div class="actions">${acts}<button class="btn" data-act="jpg" data-kind="${kind}" data-id="${esc(id)}">Save as image (JPG)</button><button class="btn" data-act="print" data-kind="${kind}" data-id="${esc(id)}">Print / PDF</button><button class="btn" data-act="share" data-kind="${kind}" data-id="${esc(id)}">Share text</button></div>
     </div><div class="docmain">${docHTML(kind, d)}</div>
     <div class="docside2 noprint"><div class="actions">${more}</div>
-    <p class="small muted">Print / PDF: choose "Save as PDF" as the printer, then send the PDF on Messenger. Share text sends a short summary.</p></div></div>`;
+    <p class="small muted">Image (JPG): best for Messenger and chats. On a phone it opens the share menu so you can send it straight away. Print / PDF: for NGOs, government and businesses that need a formal PDF (choose "Save as PDF" as the printer).</p></div></div>`;
 }
 
 // ------------------------------------------------------------------ MONEY
@@ -980,6 +980,33 @@ const ACT = {
     const old = document.title; document.title = ((kind === 'receipt' ? d.receiptNo : d.number) + ' ' + (d.clientName || '')).trim();
     const restore = () => { document.title = old; window.removeEventListener('afterprint', restore); };
     window.addEventListener('afterprint', restore); window.print(); setTimeout(restore, 4000);
+  },
+  async jpg(el) {
+    const kind = el.dataset.kind, d = get(kind === 'receipt' ? 'payments' : kind + 's', el.dataset.id); if (!d) return;
+    const src = $('.docmain .doc'); if (!src) return;
+    const name = ((kind === 'receipt' ? d.receiptNo : d.number) + ' ' + (d.clientName || '')).trim().replace(/[\\/:*?"<>|]+/g, '-') + '.jpg';
+    const label = el.textContent; el.disabled = true; el.textContent = 'Making image...';
+    const box = document.createElement('div');
+    try {
+      if (!window.html2canvas) await new Promise((ok, bad) => { const sc = document.createElement('script'); sc.src = 'lib/html2canvas.min.js'; sc.onload = ok; sc.onerror = () => bad(new Error('load')); document.head.appendChild(sc); });
+      // a fixed A4-like width, so the picture looks the same from a phone or a laptop
+      box.style.cssText = 'position:fixed;left:-10000px;top:0;width:800px;background:#fff';
+      const copy = src.cloneNode(true); copy.style.cssText = 'margin:0;box-shadow:none;border-radius:0;max-width:none;width:800px';
+      box.appendChild(copy); document.body.appendChild(box);
+      await Promise.all([...copy.querySelectorAll('img')].map(i => i.complete ? 1 : new Promise(r => { i.onload = i.onerror = r; })));
+      const canvas = await window.html2canvas(copy, { scale: 2, backgroundColor: '#ffffff', logging: false, windowWidth: 800 });
+      const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.9));
+      const file = new File([blob], name, { type: 'image/jpeg' });
+      const touch = matchMedia('(pointer:coarse)').matches;
+      if (touch && navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: name }).catch(() => {});
+      } else {
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+        setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+        toast('Saved ' + name);
+      }
+    } catch (e) { toast('Could not make the image. Try Print / PDF instead.', 'bad'); }
+    finally { box.remove(); el.disabled = false; el.textContent = label; }
   },
   share(el) {
     const kind = el.dataset.kind, d = get(kind === 'receipt' ? 'payments' : kind + 's', el.dataset.id), text = shareText(kind, d);
