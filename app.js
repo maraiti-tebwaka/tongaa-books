@@ -1,13 +1,13 @@
 /* Tongaa Books — the Tongaa Graphics business app
  * Bookings, quotations, invoices, receipts, income, expenses, tithe and growth.
- * Data lives on the phone and in your own Google Sheet (see apps-script/Code.gs).
+ * Data lives on each device and in your own Google Sheet (see apps-script/Code.gs).
  * UPGRADE RULES (for every future version):
  *  - Never rename or remove a saved field. Only add new ones, with a default when missing.
  *  - Bump APP_VERSION here and CACHE in sw.js together.
  *  - If a saved field must change shape, raise SCHEMA and add a step to migrate().
  */
 'use strict';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const SCHEMA = 1;
 const COLS = ['settings', 'services', 'clients', 'jobs', 'quotes', 'invoices', 'payments', 'expenses', 'tithes'];
 const P = 'tb1.';
@@ -84,7 +84,7 @@ function ago(ms) { if (!ms) return 'never'; const m = Math.round((Date.now() - m
 
 const LS = {
   get(k, d) { try { const v = localStorage.getItem(P + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem(P + k, JSON.stringify(v)); return true; } catch (e) { toast('This phone could not save. Export a backup now (More > Backup).', 'bad'); return false; } },
+  set(k, v) { try { localStorage.setItem(P + k, JSON.stringify(v)); return true; } catch (e) { toast('This device could not save. Export a backup now (More > Backup).', 'bad'); return false; } },
   del(k) { try { localStorage.removeItem(P + k); } catch (e) { /* ignore */ } }
 };
 
@@ -208,7 +208,7 @@ async function api(body) {
   let res;
   try {
     res = await fetch(CONN.url, { method: 'POST', body: JSON.stringify(Object.assign({}, body, { key: CONN.key })), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, redirect: 'follow', signal: ctl.signal });
-  } catch (e) { throw new Error(navigator.onLine ? 'Could not reach your Google Sheet. Check the internet and try again.' : 'No internet right now. Your changes are kept on this phone.'); }
+  } catch (e) { throw new Error(navigator.onLine ? 'Could not reach your Google Sheet. Check the internet and try again.' : 'No internet right now. Your changes are kept on this device.'); }
   finally { clearTimeout(tm); }
   const text = await res.text();
   let j; try { j = JSON.parse(text); } catch (e) { throw new Error('The Google Sheet link did not answer. Check the link ends with /exec and access is set to "Anyone".'); }
@@ -243,7 +243,7 @@ async function sync(manual) {
     const res = await api({ action: 'pull', since: LAST_PULL });
     (res.records || []).forEach(({ c, r }) => {
       if (!COLS.includes(c) || !r || !r.id) return;
-      if (OUTBOX[c + '/' + r.id]) return; // this phone has a newer change waiting
+      if (OUTBOX[c + '/' + r.id]) return; // this device has a newer change waiting
       const cur = DB[c][r.id];
       if (!cur || (num(r.updatedAt) >= num(cur.updatedAt) && JSON.stringify(cur) !== JSON.stringify(r))) { DB[c][r.id] = r; changed = true; }
     });
@@ -265,7 +265,7 @@ async function sync(manual) {
 function pill() {
   const el = $('#syncpill'); if (!el) return;
   const n = Object.keys(OUTBOX).length;
-  let cls = 'local', txt = 'On this phone only';
+  let cls = 'local', txt = 'On this device only';
   if (CONN) {
     if (syncState === 'sync') { cls = 'sync'; txt = 'Syncing…'; }
     else if (syncState === 'err') { cls = 'err'; txt = 'Sync problem'; }
@@ -294,6 +294,7 @@ function render() {
   const tab = { home: 'home', jobs: 'jobs', job: 'jobs', sales: 'sales', quote: 'sales', invoice: 'sales', receipt: 'sales', money: 'money', more: 'more' }[a] ||
     (a === 'edit' ? ({ job: 'jobs', quote: 'sales', invoice: 'sales', expense: 'money', tithe: 'money', income: 'money' }[b] || 'more') : a === 'pay' ? 'sales' : 'more');
   $$('#nav a').forEach(x => x.classList.toggle('on', x.dataset.tab === tab));
+  const nf = $('#navfoot'); if (nf) nf.textContent = 'Tongaa Books ' + APP_VERSION + (ME ? ' · ' + ME : '');
   let html;
   try {
     const V = {
@@ -362,10 +363,10 @@ function vHome() {
   const dups = dupNumbers();
   const hello = ME ? 'Mauri, ' + ME : 'Mauri';
   let h = `<h1 class="page">${esc(hello)}</h1><p class="sub" style="margin-top:-8px">${fdateDow(t)}</p>`;
-  if (!CONN) h += `<div class="banner amber"><div><b>Not backed up yet</b>Your records are only on this phone. Connect your Google Sheet so they are safe and shared with Baorina.<div style="margin-top:8px"><a class="btn small dark" href="#/connect">Connect Google Sheet</a></div></div></div>`;
+  if (!CONN) h += `<div class="banner amber"><div><b>Not backed up yet</b>Your records are only on this device. Connect your Google Sheet so they are safe and shared with Baorina.<div style="margin-top:8px"><a class="btn small dark" href="#/connect">Connect Google Sheet</a></div></div></div>`;
   else if (syncState === 'err') h += `<div class="banner red"><div><b>Sync problem</b>${esc(syncMsg)}<div style="margin-top:8px"><button class="btn small" data-act="syncnow">Try again</button></div></div></div>`;
   if (!s.email || !s.tin || !s.payInfo) h += `<div class="banner blue"><div><b>Finish your business details</b>Add your email, TIN and bank details for invoices. They are saved in your private Google Sheet, never in the app's code.<div style="margin-top:8px"><a class="btn small dark" href="#/settings">Open settings</a></div></div></div>`;
-  if (dups.length) h += `<div class="banner red"><div><b>Same number used twice: ${esc(dups.join(', '))}</b>This can happen when both phones add one while offline. Open one of them and change its number.</div></div>`;
+  if (dups.length) h += `<div class="banner red"><div><b>Same number used twice: ${esc(dups.join(', '))}</b>This can happen when two devices add one while offline. Open one of them and change its number.</div></div>`;
   h += pend.length >= limit
     ? `<div class="banner red"><div><b>Bookings paused: ${pend.length} projects waiting for delivery</b>Reopen when fewer than ${limit} are waiting.</div></div>`
     : `<div class="banner green"><div><b>Bookings open: ${pend.length} waiting for delivery</b>The limit is fewer than ${limit} waiting.</div></div>`;
@@ -377,6 +378,7 @@ function vHome() {
     <a class="btn" href="#/edit/expense/new"><b>−</b>Expense</a>
     <a class="btn" href="#/edit/tithe/new"><b>♥</b>Tithe given</a>
   </div>`;
+  h += `<div class="split"><div>`;
   h += `<div class="grid2">
     <div class="stat hero"><div class="k">${esc(MONTH[new Date().getMonth()])} in</div><div class="v">${money0(monthIn)}</div></div>
     <div class="stat"><div class="k">Spent</div><div class="v">${money0(monthOut)}</div><div class="small muted">Profit ${money0(monthIn - monthOut)}</div></div>
@@ -392,10 +394,12 @@ function vHome() {
     const pct = Math.min(100, Math.round(yearIn / target * 100));
     h += `<div class="card"><div class="row between"><b>${yr} income target</b><span class="small muted">${money0(yearIn)} of ${money0(target)}</span></div><div class="bar" style="margin-top:8px"><span style="width:${pct}%"></span></div><div class="small muted" style="margin-top:4px">${pct}% reached</div></div>`;
   }
+  h += `</div><div>`;
   h += `<h2>Coming up</h2>`;
   h += upcoming.length ? `<div class="list">${upcoming.map(jobCard).join('')}</div>` : `<div class="card empty">No bookings coming up.</div>`;
   h += `<h2>Waiting for delivery (${pend.length})</h2>`;
   h += pend.length ? `<div class="list">${pend.map(jobCard).join('')}</div>` : `<div class="card empty">Nothing waiting. Well done.</div>`;
+  h += `</div></div>`;
   return h;
 }
 
@@ -595,11 +599,11 @@ function vDoc(kind, id) {
     : kind === 'quote' ? `<button class="btn small danger" data-act="del" data-c="quotes" data-id="${esc(id)}" data-fb="#/sales?tab=quotes">Delete quote</button>`
     : (d.void ? `<button class="btn small" data-act="void" data-c="payments" data-id="${esc(id)}" data-v="0">Restore payment</button>` : `<button class="btn small danger" data-act="void" data-c="payments" data-id="${esc(id)}" data-v="1">Void this payment</button>`);
   return `${backBtn('Sales', fb)}<h1 class="page noprint">${esc(kind === 'receipt' ? d.receiptNo : d.number)}</h1>
-    <div class="noprint">${top}</div>
-    <div class="actions noprint">${acts}<button class="btn" data-act="print" data-kind="${kind}" data-id="${esc(id)}">Print / PDF</button><button class="btn" data-act="share" data-kind="${kind}" data-id="${esc(id)}">Share text</button></div>
-    ${docHTML(kind, d)}
-    <div class="actions noprint">${more}</div>
-    <p class="small muted noprint">Print / PDF: choose "Save as PDF" as the printer, then send the PDF on Messenger. Share text sends a short summary.</p>`;
+    <div class="docwrap"><div class="docside noprint">${top}
+    <div class="actions">${acts}<button class="btn" data-act="print" data-kind="${kind}" data-id="${esc(id)}">Print / PDF</button><button class="btn" data-act="share" data-kind="${kind}" data-id="${esc(id)}">Share text</button></div>
+    </div><div class="docmain">${docHTML(kind, d)}</div>
+    <div class="docside2 noprint"><div class="actions">${more}</div>
+    <p class="small muted">Print / PDF: choose "Save as PDF" as the printer, then send the PDF on Messenger. Share text sends a short summary.</p></div></div>`;
 }
 
 // ------------------------------------------------------------------ MONEY
@@ -628,7 +632,7 @@ function vTithe() {
   const t = titheSummary(), s = S();
   const gifts = all('tithes').sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const recent = all('payments').filter(p => !p.void).sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 12);
-  return `<div class="card tithe"><div class="k small muted" style="font-weight:700;text-transform:uppercase;letter-spacing:.04em">Tithe to give now</div>
+  return `<div class="split"><div><div class="card tithe"><div class="k small muted" style="font-weight:700;text-transform:uppercase;letter-spacing:.04em">Tithe to give now</div>
     <div style="font-size:30px;font-weight:900" class="num">${money(Math.max(0, t.balance))}</div>
     <div class="small">Set aside from business payments: <b>${money(t.due)}</b> · Given: <b>${money(t.given)}</b>${t.balance < 0 ? ` · Ahead by <b>${money(-t.balance)}</b>` : ''}</div>
     <p class="verse">"Honour the LORD with thy substance, and with the firstfruits of all thine increase." Proverbs 3:9 (KJV)</p>
@@ -636,8 +640,8 @@ function vTithe() {
     <p class="small muted">${num(s.titheRate) || 10}% of every business payment received is set aside first, ${s.titheRoundUp === false ? 'to the cent' : 'rounded up to the next dollar'}.</p>
     <h2>Tithe given</h2>
     ${gifts.length ? `<div class="list">${gifts.map(g => `<a class="card tap item" href="#/edit/tithe/${esc(g.id)}" style="text-decoration:none;color:inherit"><div class="grow"><div class="t">${esc(g.to || 'Tithe')}</div><div class="m">${fdate(g.date)}${g.method ? ' · ' + esc(g.method) : ''}${g.note ? ' · ' + esc(g.note) : ''}</div></div><div class="amt">${money(g.amount)}</div></a>`).join('')}</div>` : '<div class="card empty">No tithe recorded yet.</div>'}
-    <h2>Set aside from recent payments</h2>
-    ${recent.length ? `<div class="card"><table class="t"><thead><tr><th>Date</th><th>From</th><th class="n">Received</th><th class="n">Tithe</th></tr></thead><tbody>${recent.map(p => `<tr><td>${fdate(p.date)}</td><td>${esc(p.clientName || p.what || '')}</td><td class="n">${money(p.amount)}</td><td class="n">${money(p.tithe)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="card empty">No payments yet.</div>'}`;
+    </div><div><h2>Set aside from recent payments</h2>
+    ${recent.length ? `<div class="card"><table class="t"><thead><tr><th>Date</th><th>From</th><th class="n">Received</th><th class="n">Tithe</th></tr></thead><tbody>${recent.map(p => `<tr><td>${fdate(p.date)}</td><td>${esc(p.clientName || p.what || '')}</td><td class="n">${money(p.amount)}</td><td class="n">${money(p.tithe)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="card empty">No payments yet.</div>'}</div></div>`;
 }
 function vGrowth() {
   const s = S();
@@ -662,21 +666,20 @@ function vGrowth() {
   const top = (o, n) => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, n || 6);
   const jobsDone = all('jobs').filter(j => ['Delivered', 'Closed'].includes(j.status) && (j.eventDate || '').startsWith(y)).length;
   return `<div class="row between"><b>Year</b>${sel('_year', yrs, y, 'data-act-change="year" style="width:auto"')}</div>
-  <div class="grid3" style="margin-top:10px">
+  <div class="kpis" style="margin-top:10px">
     <div class="stat hero"><div class="k">Income</div><div class="v">${money0(tIn)}</div></div>
     <div class="stat"><div class="k">Expenses</div><div class="v">${money0(tOut)}</div></div>
     <div class="stat"><div class="k">Profit</div><div class="v">${money0(tIn - tOut)}</div></div>
-  </div>
-  <div class="grid2" style="margin-top:8px"><div class="stat tithe"><div class="k">Tithe given</div><div class="v">${money0(sum(gifts, 'amount'))}</div></div><div class="stat"><div class="k">Jobs delivered</div><div class="v">${jobsDone}</div></div></div>
+    <div class="stat tithe"><div class="k">Tithe given</div><div class="v">${money0(sum(gifts, 'amount'))}</div></div><div class="stat"><div class="k">Jobs delivered</div><div class="v">${jobsDone}</div></div></div>
   ${target ? `<div class="card" style="margin-top:10px"><div class="row between"><b>Target ${money0(target)}</b><span class="small muted">${Math.round(tIn / target * 100)}%</span></div><div class="bar" style="margin-top:6px"><span style="width:${Math.min(100, tIn / target * 100)}%"></span></div></div>` : ''}
-  <div class="card" style="margin-top:10px"><div class="row" style="gap:14px;font-size:13px"><span><b style="color:#E3A72F">■</b> Income</span><span><b>■</b> Expenses</span></div>
+  <div class="split" style="margin-top:10px"><div class="card" style="margin:0"><div class="row" style="gap:14px;font-size:13px"><span><b style="color:#E3A72F">■</b> Income</span><span><b>■</b> Expenses</span></div>
     <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Income and expenses by month">${bars}</svg></div>
-  <div class="card"><table class="t"><thead><tr><th>Month</th><th class="n">In</th><th class="n">Out</th><th class="n">Profit</th></tr></thead><tbody>
+  <div class="card" style="margin:0"><table class="t"><thead><tr><th>Month</th><th class="n">In</th><th class="n">Out</th><th class="n">Profit</th></tr></thead><tbody>
   ${inc.map((v, i) => v || out[i] ? `<tr><td>${MONTH[i]}</td><td class="n">${money0(v)}</td><td class="n">${money0(out[i])}</td><td class="n">${money0(v - out[i])}</td></tr>` : '').join('') || '<tr><td colspan="4" class="muted">No money recorded in ' + esc(y) + '.</td></tr>'}
-  </tbody></table></div>
-  <h2>Sales by service (invoiced)</h2>${tableOf(top(bySvc))}
-  <h2>Top clients (received)</h2>${tableOf(top(byClient))}
-  <h2>Spending by category</h2>${tableOf(top(byCat, 13))}
+  </tbody></table></div></div>
+  <div class="cols3"><div><h2>Sales by service (invoiced)</h2>${tableOf(top(bySvc))}</div>
+  <div><h2>Top clients (received)</h2>${tableOf(top(byClient))}</div>
+  <div><h2>Spending by category</h2>${tableOf(top(byCat, 13))}</div></div>
   <div class="actions"><button class="btn" data-act="csv" data-y="${esc(y)}">Download ${esc(y)} as CSV (Excel)</button></div>`;
 }
 function tableOf(rows) { return rows.length ? `<div class="card"><table class="t"><tbody>${rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="n">${money(v)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="card empty">Nothing yet.</div>'; }
@@ -690,14 +693,14 @@ function vMore() {
     ${link('#/connect', 'Google Sheet and sync', CONN ? 'Connected · last sync ' + ago(LAST_OK) : 'Not connected yet')}
     ${link('#/settings', 'Business settings', 'Details on documents, numbers, deposit, tithe, targets')}
     ${link('#/backup', 'Backup and export', 'Save a copy of everything, or restore one')}
-    ${link('#/pin', 'Lock with a PIN', LS.get('pin', null) ? 'PIN is on for this phone' : 'Off')}
-    ${link('#/help', 'Help and setup', 'Install on your phone, connect, how sync works')}
+    ${link('#/pin', 'Lock with a PIN', LS.get('pin', null) ? 'PIN is on for this device' : 'Off')}
+    ${link('#/help', 'Help and setup', 'Install on phone, tablet or computer, connect, how sync works')}
   </div>
   ${installBtn()}
-  <p class="small muted" style="text-align:center;margin-top:18px">Tongaa Books ${APP_VERSION} · This phone: ${esc(ME || 'not set')} · <a href="#" data-act="who">change</a></p>`;
+  <p class="small muted" style="text-align:center;margin-top:18px">Tongaa Books ${APP_VERSION} · This device: ${esc(ME || 'not set')} · <a href="#" data-act="who">change</a></p>`;
 }
 let installEvt = null;
-function installBtn() { return installEvt ? `<button class="btn primary block" data-act="install">Install Tongaa Books on this phone</button>` : ''; }
+function installBtn() { return installEvt ? `<button class="btn primary block" data-act="install">Install Tongaa Books on this device</button>` : ''; }
 
 function vClients() {
   const q = (ROUTE.q.s || '').toLowerCase();
@@ -861,7 +864,7 @@ function titheLine(amount) { const a = num(amount); return a > 0 ? `<div>Tithe s
 function vSettings() {
   const s = S(), y = new Date().getFullYear();
   const yrs = [y, y + 1, y + 2, y + 3].filter((v, i, a) => a.indexOf(v) === i);
-  const inner = `<fieldset><legend>On your documents</legend>
+  const inner = `<div class="fsgrid"><fieldset><legend>On your documents</legend>
     ${field('Business name', inp('bizName', s.bizName))}${field('Tagline', inp('tagline', s.tagline))}${field('Owner name', inp('owner', s.owner))}
     ${field('Address', inp('address', s.address))}<div class="grid2">${field('Phone', inp('phone', s.phone, 'tel'))}${field('Email', inp('email', s.email, 'email'))}</div>
     <div class="grid2">${field('Facebook', inp('facebook', s.facebook))}${field('TIN', inp('tin', s.tin))}</div>
@@ -885,17 +888,17 @@ function vSettings() {
     ${field('Pause bookings when this many projects wait for delivery', inp('bookingLimit', s.bookingLimit, 'number', 'min="1"'))}
     <div class="grid2">${yrs.map(v => field(v + ' income target', inp('target_' + v, s.targets[v] || '', 'number', 'min="0" step="100"'))).join('')}</div>
     <div class="hint">2027 is Year 1 of the Business Plan targets ($25,000, then $45,000, then $65,000).</div>
-  </fieldset>`;
+  </fieldset></div>`;
   return formShell('Business settings', '#/more', inner, 'settings', 'main');
 }
 function vConnect() {
   const c = CONN || {};
   return `${backBtn('More', '#/more')}<h1 class="page">Google Sheet and sync</h1>
   ${CONN ? `<div class="banner ${syncState === 'err' ? 'red' : 'green'}"><div><b>${syncState === 'err' ? 'Connected, but the last sync failed' : 'Connected'}</b>Last good sync: ${ago(LAST_OK)}. ${Object.keys(OUTBOX).length} change(s) waiting.${syncState === 'err' ? '<br>' + esc(syncMsg) : ''}</div></div>
-  <div class="actions"><button class="btn primary" data-act="syncnow">Sync now</button><button class="btn danger" data-act="disconnect">Disconnect this phone</button></div>`
-  : `<div class="banner amber"><div><b>Not connected</b>Records are kept on this phone only until you connect. Follow "Help and setup" to make your Google Sheet first.</div></div>`}
+  <div class="actions"><button class="btn primary" data-act="syncnow">Sync now</button><button class="btn danger" data-act="disconnect">Disconnect this device</button></div>`
+  : `<div class="banner amber"><div><b>Not connected</b>Records are kept on this device only until you connect. Follow "Help and setup" to make your Google Sheet first.</div></div>`}
   <form data-form="connect" autocomplete="off">
-    ${field('Who uses this phone?', inp('me', ME, 'text', 'placeholder="Maraiti or Baorina" required'))}
+    ${field('Who uses this device?', inp('me', ME, 'text', 'placeholder="Maraiti or Baorina" required'))}
     ${field('Google Sheet web app link', inp('url', c.url, 'url', 'placeholder="https://script.google.com/macros/s/…/exec" required'), 'From Apps Script: Deploy > Manage deployments > Web app URL.')}
     ${field('App key', inp('key', c.key, 'password', 'placeholder="tg-xxxxxx-xxxxxx-xxxxxx-xxxxxx" required'), 'In the Sheet: menu Tongaa Books > Show my app key. Send it to Baorina privately, never in a group chat.')}
     <div class="savebar"><button class="btn primary" type="submit">${CONN ? 'Save and test' : 'Connect and upload'}</button></div>
@@ -904,7 +907,7 @@ function vConnect() {
 function vBackup() {
   const counts = COLS.filter(c => c !== 'settings').map(c => `${all(c).length} ${c}`).join(' · ');
   return `${backBtn('More', '#/more')}<h1 class="page">Backup and export</h1>
-  <div class="card"><b>On this phone</b><div class="small muted">${esc(counts)}</div></div>
+  <div class="card"><b>On this device</b><div class="small muted">${esc(counts)}</div></div>
   <h2>Save a full copy</h2><p class="sub">A .json file with every record (also deleted ones). Keep it in your Google Drive or on your Kodak drive. It can restore everything.</p>
   <button class="btn primary block" data-act="exportjson">Download full backup (.json)</button>
   <h2>For Excel or Google Sheets</h2><p class="sub">Income, expenses and tithe given, one row each.</p>
@@ -920,15 +923,15 @@ function vHelp() {
   <li>Extensions > Apps Script. Delete what is there, paste <b>Code.gs</b>, Save.</li>
   <li>Choose <b>setup</b> at the top, press Run, and allow it (Advanced > Go to project > Allow). Your app key appears in the Execution log.</li>
   <li>Deploy > New deployment > gear > <b>Web app</b>. Execute as: <b>Me</b>. Who has access: <b>Anyone</b>. Deploy, then copy the Web app URL.</li></ol></div>
-  <div class="card"><h3>2. Connect each phone</h3><p class="small" style="margin:0">More > Google Sheet and sync. Type your name, paste the link and the key, then Connect. Everything already on the phone is uploaded.</p></div>
-  <div class="card"><h3>3. Put the app on the home screen</h3><p class="small" style="margin:0"><b>Samsung (Chrome):</b> ⋮ menu > Add to home screen > Install.<br><b>Huawei (Edge):</b> ⋯ menu > Add to phone > Install.<br><b>iPhone (Safari):</b> Share button > Add to Home Screen.</p></div>
-  <div class="card"><h3>How sync works</h3><p class="small" style="margin:0">Every change is saved on the phone first, so the app works with no internet. When there is internet it goes to your Google Sheet and the other phone picks it up within a minute. The pill at the top shows the state: Synced, waiting, or a problem.</p></div>
+  <div class="card"><h3>2. Connect each device</h3><p class="small" style="margin:0">Phone, tablet or computer: More > Google Sheet and sync. Type your name, paste the link and the key, then Connect. Everything already on the device is uploaded.</p></div>
+  <div class="card"><h3>3. Install the app</h3><p class="small" style="margin:0"><b>Samsung (Chrome):</b> ⋮ menu > Add to home screen > Install.<br><b>Huawei (Edge):</b> ⋯ menu > Add to phone > Install.<br><b>iPhone or iPad (Safari):</b> Share button > Add to Home Screen.<br><b>Computer or laptop (Chrome or Edge):</b> click the install icon at the right end of the address bar, then Install. It opens in its own window like a normal program.</p></div>
+  <div class="card"><h3>How sync works</h3><p class="small" style="margin:0">Every change is saved on the device first, so the app works with no internet. When there is internet it goes to your Google Sheet and your other devices pick it up within a minute. The pill at the top shows the state: Synced, waiting, or a problem.</p></div>
   <div class="card"><h3>Upgrades never touch your records</h3><p class="small" style="margin:0">The app (code) and your records (the Google Sheet) are kept apart. A new version replaces only the code. Download a full backup before each upgrade anyway.</p></div>
-  <div class="card"><h3>If a phone is lost</h3><p class="small" style="margin:0">In the Sheet: Tongaa Books > Make a new app key. Type the new key on the phone you still have.</p></div>`;
+  <div class="card"><h3>If a phone or computer is lost</h3><p class="small" style="margin:0">In the Sheet: Tongaa Books > Make a new app key. Type the new key on each device you still use.</p></div>`;
 }
 function vPin() {
   const on = !!LS.get('pin', null);
-  return `${backBtn('More', '#/more')}<h1 class="page">Lock with a PIN</h1><p class="sub">Asks for a PIN when the app opens and after 3 minutes away. For this phone only. Useful when others use the phone.</p>
+  return `${backBtn('More', '#/more')}<h1 class="page">Lock with a PIN</h1><p class="sub">Asks for a PIN when the app opens and after 3 minutes away. For this device only. Useful when others use it.</p>
   <form data-form="pin" autocomplete="off">${field(on ? 'New PIN (leave empty to turn the lock off)' : 'Choose a 4 to 6 digit PIN', inp('pin', '', 'password', 'inputmode="numeric" pattern="[0-9]*" maxlength="6"'))}
   <div class="savebar"><button class="btn primary" type="submit">${on ? 'Save' : 'Turn on'}</button></div></form>`;
 }
@@ -939,7 +942,7 @@ const ACT = {
   syncnow() { sync(true).then(() => render()); },
   copy(el) { copyText(el.dataset.text); },
   jobstatus(el) { const j = get('jobs', el.dataset.id); if (!j) return; const s = el.dataset.s; const u = Object.assign({}, j, { status: s }); save('jobs', u); toast('Moved to ' + (JOB_LABEL[s] || s)); render(); },
-  del(el) { if (!confirm('Delete this? It disappears from both phones. (It stays in the Sheet, marked deleted.)')) return; removeRec(el.dataset.c, el.dataset.id); EDIT = null; toast('Deleted'); go(el.dataset.fb || '#/home'); },
+  del(el) { if (!confirm('Delete this? It disappears from every device. (It stays in the Sheet, marked deleted.)')) return; removeRec(el.dataset.c, el.dataset.id); EDIT = null; toast('Deleted'); go(el.dataset.fb || '#/home'); },
   void(el) { const c = el.dataset.c, r = get(c, el.dataset.id); if (!r) return; const v = el.dataset.v === '1'; if (v && !confirm(c === 'payments' ? 'Void this payment? Its receipt shows VOID and its tithe is no longer counted.' : 'Void this invoice? It stays on record, marked VOID.')) return; save(c, Object.assign({}, r, { void: v })); render(); },
   quotestatus(el) { const q = get('quotes', el.dataset.id); if (q) { save('quotes', Object.assign({}, q, { status: el.dataset.s })); render(); } },
   toinvoice(el) {
@@ -967,7 +970,7 @@ const ACT = {
   deldisc(el) { readEditor(); EDIT.rec.discounts.splice(+el.dataset.i, 1); redrawItems(); },
   referral() { readEditor(); const k = docCalc(EDIT.rec); EDIT.rec.discounts.push({ label: 'Referral discount (10%)', amount: r2(k.subtotal * 0.1) }); redrawItems(); },
   setamt(el) { const a = $('[name=amount]'); a.value = el.dataset.v; $('#tithepreview').innerHTML = titheLine(a.value); },
-  disconnect() { if (!confirm('Disconnect this phone from the Google Sheet? Records stay on the phone and in the Sheet.')) return; CONN = null; LS.del('conn'); syncState = 'local'; render(); },
+  disconnect() { if (!confirm('Disconnect this device from the Google Sheet? Records stay on it and in the Sheet.')) return; CONN = null; LS.del('conn'); syncState = 'local'; render(); },
   exportjson() { download('Tongaa-Books-backup-' + today() + '.json', JSON.stringify({ app: 'Tongaa Books', version: APP_VERSION, schema: SCHEMA, exportedAt: new Date().toISOString(), by: ME, data: DB }), 'application/json'); },
   csv(el) { exportCSV(el.dataset.y); },
   install() { if (installEvt) { installEvt.prompt(); installEvt = null; } },
@@ -1066,7 +1069,7 @@ const SUBMIT = {
   async connect(form, data) {
     let url = data.url.trim(); const key = data.key.trim();
     if (!/^https:\/\/script\.google(usercontent)?\.com\/|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(url)) throw new Error('The link must start with https://script.google.com/');
-    if (!data.me) throw new Error('Type who uses this phone.');
+    if (!data.me) throw new Error('Type who uses this device.');
     ME = data.me; LS.set('me', ME);
     const prev = CONN; CONN = { url, key };
     const btn = $('button[type=submit]', form); btn.disabled = true; btn.textContent = 'Testing…';
@@ -1133,7 +1136,7 @@ function lockScreen() {
 function askWho(force) {
   if (ME && !force) return;
   const o = document.createElement('div'); o.className = 'overlay'; o.id = 'who';
-  o.innerHTML = `<div class="box"><img src="logo.jpg" alt=""><h3>Who uses this phone?</h3><p class="small muted">Each change is marked with this name.</p>
+  o.innerHTML = `<div class="box"><img src="logo.jpg" alt=""><h3>Who uses this device?</h3><p class="small muted">Each change is marked with this name.</p>
   <div class="row" style="justify-content:center;margin:10px 0"><button class="btn primary" data-n="Maraiti">Maraiti</button><button class="btn primary" data-n="Baorina">Baorina</button></div>
   <div class="row"><input type="text" placeholder="Another name" id="whoname"><button class="btn" id="whook">OK</button></div></div>`;
   document.body.appendChild(o);
