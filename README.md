@@ -2,7 +2,7 @@
 
 The private business app for **Tongaa Graphics** (Banraeaba, South Tarawa). Bookings, quotations, invoices, receipts, income, expenses, tithe and growth, for Maraiti and Baorina on their phones.
 
-Version 1.0.0 · 29 November 2026
+Version 2.2.0 · 9 December 2026
 
 ---
 
@@ -20,15 +20,15 @@ Each phone also keeps its own copy, so the app works with no internet. Changes g
 ### Why the repository is Public, and why that is safe
 
 GitHub Pages on a free account only works from a **Public** repository. That is fine here, because the code holds nothing private:
-- Your records, your app key, your TIN, email and bank details are typed into the app and saved in your **private** Google Sheet. None of them are in this repository.
-- Without the Sheet link and the app key, the app is empty. Anyone else who opens it only sees their own blank copy on their own phone.
+- Your records, your TIN, email and bank details are typed into the app and saved in your **private** Google Sheet. None of them are in this repository.
+- Without signing in with a Google account from your Users tab, the app is empty. Anyone else who opens it gets nothing from your Sheet.
 
 ### Safety rules
 
-1. Never put records, the app key, the Sheet link or bank details in this repository. They belong in the app and the Google Sheet only.
+1. Never put records or bank details in this repository. (The Sheet link and Client ID in config.js are fine: they are useless without signing in with an allowed Google account.) They belong in the app and the Google Sheet only.
 2. Turn on two-step login for Google (your Tongaa Graphics Gmail) and GitHub before you start.
 3. Use your own GitHub account **maraiti-tebwaka**, never the MOE GitHub account. Never use the MOE Google account, MOE email or MOE Drive for this.
-4. Send the app key to Baorina privately, never in a group chat.
+4. Only the emails in the Users tab can sign in. Type No in Active to stop someone.
 
 ---
 
@@ -41,14 +41,13 @@ GitHub Pages on a free account only works from a **Public** repository. That is 
 3. Menu **Extensions > Apps Script**. Delete the sample code. Paste all of `apps-script/Code.gs`. Press **Save**. Name the project **Tongaa Books**.
 4. At the top, choose the function **setup** and press **Run**.
 5. Google asks for permission: **Review permissions > choose your Tongaa Graphics Gmail > Advanced > Go to Tongaa Books (unsafe) > Allow**. ("unsafe" only means Google has not reviewed your own script.)
-6. The **Execution log** at the bottom shows **your app key** (it looks like `tg-1a2b3c-4d5e6f-7a8b9c-0d1e2f`). Copy it somewhere private.
 7. **Deploy > New deployment**. Click the gear and choose **Web app**.
    - Description: `Tongaa Books v1`
    - Execute as: **Me (your Tongaa Graphics Gmail)**
    - Who has access: **Anyone**
 8. Press **Deploy** and copy the **Web app URL** (it ends with `/exec`).
 
-Later, open the Sheet and use the menu **Tongaa Books** to show the key, make a new key, or back up the Sheet.
+Later, the Sheet's **Tongaa Books** menu can sign out every device or back up the Sheet.
 
 ### Step B. Put the app on GitHub Pages
 
@@ -58,20 +57,21 @@ Later, open the Sheet and use the menu **Tongaa Books** to show the key, make a 
 4. **Settings > Pages**. Source: **Deploy from a branch**. Branch: **main**, folder **/ (root)**. Save.
 5. Wait 1 to 2 minutes. Your app link is **https://maraiti-tebwaka.github.io/tongaa-books/**
 
-### Step C. Connect the phones
+### Step C. Google sign-in (once)
 
-1. Open **https://maraiti-tebwaka.github.io/tongaa-books/** on the phone.
-2. Choose who uses the phone (Maraiti or Baorina).
-3. **More > Google Sheet and sync**. Paste the Web app URL and the app key. Press **Connect and upload**.
-4. Put it on the home screen:
-   - Samsung (Chrome): ⋮ menu > Add to home screen > Install
-   - Huawei Y7a (Edge): ⋯ menu > Add to phone > Install
-   - iPhone (Safari): Share button > Add to Home Screen
-5. Do the same on Baorina's iPhone with the same link and key.
+1. Go to **console.cloud.google.com** signed in with your Tongaa Graphics Gmail. Create a project named **Tongaa Books**.
+2. **Google Auth Platform > Get started**: app name **Tongaa Books**, your email, Audience **External**, then Create.
+3. **Audience > Test users > Add users**: add the two Google emails that may sign in.
+4. **Clients > Create client**: type **Web application**, name **Tongaa Books web**. Under **Authorised JavaScript origins** add `https://maraiti-tebwaka.github.io`. Create, then copy the **Client ID** (ends with `.apps.googleusercontent.com`).
+5. In Apps Script: paste the new `Code.gs`, put the Client ID on the `GOOGLE_CLIENT_ID` line, Save, run **setup** and allow it (it now also asks to "connect to an external service": that is how it checks Google sign-ins). Then **Deploy > Manage deployments > pencil > Version: New version > Deploy**.
+6. In the Sheet's **Users** tab, one row per person: Google email, name shown in the app, Active (Yes).
+7. On GitHub, edit `config.js`: paste the /exec link and the Client ID. Commit.
+
+Every device then just opens the app and presses **Sign in with Google**.
 
 ### Step D. Before the first real invoice
 
-1. **More > Business settings**: type your email, phone, TIN and **How to pay** (bank details). They are saved in your Google Sheet, not in GitHub. Check the deposit % (still your open decision).
+1. **More > Business settings**: type your email, phone, TIN and up to 3 **bank accounts** (for example Tongaa Graphics and Baorina's). Choose which shows by default; each quote or invoice can pick one account or all. They are saved in your Google Sheet, not in GitHub. Check the deposit % (still your open decision).
 2. To carry on from Zoho, set **Next invoice no.** to your last Zoho number plus one.
 
 ---
@@ -104,11 +104,18 @@ Rules for whoever writes the next version:
 ## 5. If something goes wrong
 
 - **Pill says "Sync problem"**: check internet, then tap the pill. Changes stay on the phone until they upload.
-- **"The app key is wrong"**: in the Sheet, Tongaa Books > Show my app key, and type it again.
-- **A phone is lost**: in the Sheet, Tongaa Books > Make a new app key. Type the new key on the phone you still have.
+- **"Not allowed"**: that Google account is not in the Users tab.
+- **A phone is lost**: in the Sheet, Tongaa Books > Sign out every device, and change that Google password.
 - **Same number used twice**: both phones made one while offline. Edit one of them.
-- **Forgot the PIN**: clear the site's data in the browser, open the app and connect again. Everything comes back from the Sheet.
+- **Forgot the PIN**: clear the site's data in the browser, open the app and sign in again. Everything comes back from the Sheet.
 
 ## Version history
+
+- **2.2.0** (9 Dec 2026): no payment plan on documents; clients pay in full by bank transfer before the event. "Bank details" heading.
+
+- **2.1.0** (9 Dec 2026): bigger, sharper logo in the app and on every document; up to 3 bank accounts, chosen per quote or invoice.
+
+- **2.0.0** (9 Dec 2026): Google sign-in for the people in the Users tab; no more link and key on each device.
+- **1.1.0** (9 Dec 2026): layouts for tablets, laptops and desktops.
 
 - **1.0.0** (29 Nov 2026): first version, hosted on GitHub Pages with the Google Sheet as the database.

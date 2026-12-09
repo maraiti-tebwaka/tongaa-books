@@ -7,7 +7,7 @@
  *  - If a saved field must change shape, raise SCHEMA and add a step to migrate().
  */
 'use strict';
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '2.2.0';
 const SCHEMA = 1;
 const COLS = ['settings', 'services', 'clients', 'jobs', 'quotes', 'invoices', 'payments', 'expenses', 'tithes'];
 const P = 'tb1.';
@@ -22,10 +22,12 @@ const DEFAULT_SETTINGS = {
   email: '', // typed once in Settings: kept in the private Google Sheet, not in this public code
   facebook: 'facebook.com/MaraitiTebwaka',
   tin: '',
-  payInfo: '',
+  payInfo: '', // older single bank box (kept so old data still works)
+  banks: [], // [{ id, label, details }] up to 3 accounts clients can pay into
+  defaultBank: 'all', // a bank id, or 'all' to show every account
   quotePrefix: 'QT-', invoicePrefix: 'TG-', receiptPrefix: 'RC-',
   quoteNext: 1, invoiceNext: 1, receiptNext: 1,
-  depositPct: 70,
+  depositPct: 0, // 0 = clients pay in full online before the event (no deposit line)
   quoteValidDays: 14,
   invoiceDueDays: 7,
   titheRate: 10,
@@ -35,7 +37,7 @@ const DEFAULT_SETTINGS = {
   targets: { 2027: 25000, 2028: 45000, 2029: 65000 },
   quoteNotes: 'Thank you for choosing Tongaa Graphics! Kam bati n rabwa.',
   invoiceNotes: 'Thank you for choosing Tongaa Graphics! Kam bati n rabwa.',
-  terms: 'Your date is booked once the deposit is received. The balance is due on delivery.',
+  terms: 'Please pay in full by bank transfer before the event date to confirm your booking. Cash is not collected at the event.',
   receiptNote: 'Thank you for your payment. Kam bati n rabwa!'
 };
 // Standard price list, Business Plan Nov 2026. Combo first: offer it first.
@@ -98,8 +100,15 @@ function toast(msg, kind) {
 // ------------------------------------------------------------------ data
 let DB = LS.get('db', null);
 let OUTBOX = LS.get('outbox', {});
-let ME = LS.get('me', '');
-let CONN = LS.get('conn', null);
+// config.js (public, no secrets) holds the Google Sheet web app link and the Google Client ID
+const CFG = window.TB_CONFIG || {};
+const SHEET_URL = /^https:\/\/script\.google\.com\/|^http:\/\/localhost(:\d+)?\//.test(String(CFG.sheetUrl || '').trim()) ? String(CFG.sheetUrl).trim() : '';
+const CLIENT_ID = /\.apps\.googleusercontent\.com$/.test(String(CFG.googleClientId || '').trim()) && !/^PASTE/.test(CFG.googleClientId) ? String(CFG.googleClientId).trim() : '';
+let SESSION = LS.get('session', null); // { token, email, name } after Google sign-in
+let ME = SESSION ? SESSION.name : '';
+let CONN = null;
+function refreshConn() { CONN = SESSION && SESSION.token && SHEET_URL ? { url: SHEET_URL } : null; }
+refreshConn();
 let LAST_PULL = LS.get('lastPull', 0);
 let LAST_OK = LS.get('lastOk', 0);
 
@@ -135,6 +144,21 @@ function save(c, rec) {
 function removeRec(c, id) { const r = DB[c][id]; if (r) save(c, Object.assign({}, r, { deleted: true })); }
 function all(c) { return Object.values(DB[c]).filter(r => !r.deleted); }
 function get(c, id) { const r = id && DB[c][id]; return r && !r.deleted ? r : null; }
+function banksOf(s) {
+  const list = (s.banks || []).filter(b => b && (b.details || '').trim());
+  if (!list.length && (s.payInfo || '').trim()) return [{ id: 'b1', label: 'Bank account', details: s.payInfo }];
+  return list;
+}
+function payBanks(d) { // the account(s) shown on this quote or invoice
+  const s = S(), list = banksOf(s), pick = (d && d.payTo) || s.defaultBank || 'all';
+  const one = list.filter(b => b.id === pick);
+  return pick === 'all' || !one.length ? list : one;
+}
+function payHTML(d) {
+  const list = payBanks(d);
+  if (!list.length) return '';
+  return `<div class="doc-box"><h4>Bank details</h4>${list.map(b => `${list.length > 1 ? `<b>${esc(b.label || 'Bank account')}</b><br>` : ''}${esc(b.details)}`).join('<br><br>')}</div>`;
+}
 function S() { const s = Object.assign({}, DEFAULT_SETTINGS, DB.settings.main || {}); s.targets = Object.assign({}, DEFAULT_SETTINGS.targets, (DB.settings.main || {}).targets || {}); return s; }
 
 // ------------------------------------------------------------------ business rules
@@ -207,12 +231,14 @@ async function api(body) {
   const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 45000);
   let res;
   try {
-    res = await fetch(CONN.url, { method: 'POST', body: JSON.stringify(Object.assign({}, body, { key: CONN.key })), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, redirect: 'follow', signal: ctl.signal });
+    res = await fetch(SHEET_URL, { method: 'POST', body: JSON.stringify(Object.assign({}, body, { session: SESSION ? SESSION.token : '' })), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, redirect: 'follow', signal: ctl.signal });
   } catch (e) { throw new Error(navigator.onLine ? 'Could not reach your Google Sheet. Check the internet and try again.' : 'No internet right now. Your changes are kept on this device.'); }
   finally { clearTimeout(tm); }
   const text = await res.text();
   let j; try { j = JSON.parse(text); } catch (e) { throw new Error('The Google Sheet link did not answer. Check the link ends with /exec and access is set to "Anyone".'); }
-  if (!j.ok) throw new Error(j.error === 'key' ? 'The app key is wrong. Copy it again from the Sheet (Tongaa Books > Show my app key).' : 'Google Sheet error: ' + j.error);
+  if (!j.ok && j.error === 'auth' && body.action !== 'login') { signedOut('Your sign-in has ended. Please sign in again.'); throw new Error('Please sign in again.'); }
+  if (!j.ok && j.error === 'notallowed') throw new Error((j.email || 'This Google account') + ' is not allowed to open Tongaa Books. Use Maraiti\'s or Baorina\'s Google account.');
+  if (!j.ok) throw new Error(j.error === 'auth' ? 'Google sign-in failed. Please try again.' : 'Google Sheet error: ' + j.error);
   return j;
 }
 async function sync(manual) {
@@ -265,7 +291,7 @@ async function sync(manual) {
 function pill() {
   const el = $('#syncpill'); if (!el) return;
   const n = Object.keys(OUTBOX).length;
-  let cls = 'local', txt = 'On this device only';
+  let cls = 'local', txt = 'Not signed in';
   if (CONN) {
     if (syncState === 'sync') { cls = 'sync'; txt = 'Syncing…'; }
     else if (syncState === 'err') { cls = 'err'; txt = 'Sync problem'; }
@@ -363,9 +389,9 @@ function vHome() {
   const dups = dupNumbers();
   const hello = ME ? 'Mauri, ' + ME : 'Mauri';
   let h = `<h1 class="page">${esc(hello)}</h1><p class="sub" style="margin-top:-8px">${fdateDow(t)}</p>`;
-  if (!CONN) h += `<div class="banner amber"><div><b>Not backed up yet</b>Your records are only on this device. Connect your Google Sheet so they are safe and shared with Baorina.<div style="margin-top:8px"><a class="btn small dark" href="#/connect">Connect Google Sheet</a></div></div></div>`;
+  if (!CONN) h += `<div class="banner amber"><div><b>Not signed in</b>Sign in with Google so your records are saved to your Google Sheet and shared between your devices.<div style="margin-top:8px"><button class="btn small dark" data-act="signin">Sign in</button></div></div></div>`;
   else if (syncState === 'err') h += `<div class="banner red"><div><b>Sync problem</b>${esc(syncMsg)}<div style="margin-top:8px"><button class="btn small" data-act="syncnow">Try again</button></div></div></div>`;
-  if (!s.email || !s.tin || !s.payInfo) h += `<div class="banner blue"><div><b>Finish your business details</b>Add your email, TIN and bank details for invoices. They are saved in your private Google Sheet, never in the app's code.<div style="margin-top:8px"><a class="btn small dark" href="#/settings">Open settings</a></div></div></div>`;
+  if (!s.email || !s.tin || !banksOf(s).length) h += `<div class="banner blue"><div><b>Finish your business details</b>Add your email, TIN and bank details for invoices. They are saved in your private Google Sheet, never in the app's code.<div style="margin-top:8px"><a class="btn small dark" href="#/settings">Open settings</a></div></div></div>`;
   if (dups.length) h += `<div class="banner red"><div><b>Same number used twice: ${esc(dups.join(', '))}</b>This can happen when two devices add one while offline. Open one of them and change its number.</div></div>`;
   h += pend.length >= limit
     ? `<div class="banner red"><div><b>Bookings paused: ${pend.length} projects waiting for delivery</b>Reopen when fewer than ${limit} are waiting.</div></div>`
@@ -511,7 +537,7 @@ function docHTML(kind, d) {
   } else {
     const k = docCalc(d);
     const paid = kind === 'invoice' ? invPaid(d.id) : 0, bal = r2(k.total - paid);
-    const dep = num(s.depositPct);
+
     body = `${d.subject ? `<div class="doc-subject">${esc(d.subject)}</div>` : ''}
     <table><thead><tr><th>Description</th><th class="n">Qty</th><th class="n">Rate</th><th class="n">Amount</th></tr></thead><tbody>
     ${k.items.map(it => `<tr><td><b>${esc(it.name || '')}</b>${it.desc ? `<div class="desc">${esc(it.desc)}</div>` : ''}</td><td class="n">${esc(num(it.qty))}</td><td class="n">${money(it.shownRate)}</td><td class="n">${money(it.amount)}</td></tr>`).join('')}
@@ -524,9 +550,7 @@ function docHTML(kind, d) {
       ${kind === 'invoice' && !d.void ? (bal > 0 ? `<div class="due"><span>Balance due</span><span>${money(bal)}</span></div>` : `<div style="justify-content:flex-end"><span class="stamp">PAID</span></div>`) : ''}
       ${kind === 'invoice' && d.void ? `<div style="justify-content:flex-end"><span class="stamp void">VOID</span></div>` : ''}
     </div>
-    ${dep > 0 && dep < 100 && k.total > 0 && (kind === 'quote' || (kind === 'invoice' && paid === 0 && !d.void)) ? `<div class="doc-box"><h4>Payment plan</h4>Deposit to book the date (${dep}%): <b>${money(r2(k.total * dep / 100))}</b><br>Balance on delivery: <b>${money(r2(k.total - r2(k.total * dep / 100)))}</b></div>` : ''}
-    ${s.payInfo && kind === 'invoice' && !d.void && bal > 0 ? `<div class="doc-box"><h4>How to pay</h4>${esc(s.payInfo)}</div>` : ''}
-    ${s.payInfo && kind === 'quote' ? `<div class="doc-box"><h4>How to pay</h4>${esc(s.payInfo)}</div>` : ''}
+    ${(kind === 'invoice' && !d.void && bal > 0) || kind === 'quote' ? payHTML(d) : ''}
     ${d.notes ? `<div class="doc-box"><h4>Notes</h4>${esc(d.notes)}</div>` : ''}
     ${d.terms ? `<div class="doc-box"><h4>Terms</h4>${esc(d.terms)}</div>` : ''}`;
   }
@@ -562,10 +586,10 @@ function shareText(kind, d) {
     k.discounts.forEach(x => lines.push('• ' + x.label + ': −' + money(x.amount)));
     lines.push('Total: ' + money(k.total));
     if (kind === 'invoice') { const paid = invPaid(d.id); if (paid > 0) lines.push('Paid: ' + money(paid)); lines.push('Balance due: ' + money(Math.max(0, r2(k.total - paid)))); if (d.dueDate) lines.push('Due: ' + fdate(d.dueDate)); }
-    const dep = num(s.depositPct);
-    if (dep > 0 && dep < 100 && (kind === 'quote' || invPaid(d.id) === 0)) lines.push('Deposit to book (' + dep + '%): ' + money(r2(k.total * dep / 100)));
+
     if (kind === 'quote' && d.validUntil) lines.push('Valid until ' + fdate(d.validUntil));
-    if (s.payInfo) lines.push('', 'How to pay:', s.payInfo);
+    const pb = payBanks(d);
+    if (pb.length) { lines.push('', 'Bank details:'); pb.forEach(b => lines.push((pb.length > 1 ? (b.label || 'Bank account') + ': ' : '') + b.details)); }
     if (d.notes) lines.push('', d.notes);
   }
   return lines.join('\n');
@@ -690,14 +714,14 @@ function vMore() {
   return `<h1 class="page">More</h1><div class="list">
     ${link('#/clients', 'Clients', all('clients').length + ' clients')}
     ${link('#/services', 'Price list', 'Packages and prices used in quotes')}
-    ${link('#/connect', 'Google Sheet and sync', CONN ? 'Connected · last sync ' + ago(LAST_OK) : 'Not connected yet')}
+    ${link('#/connect', 'Account and sync', SESSION ? 'Signed in as ' + esc(SESSION.email) + ' · last sync ' + ago(LAST_OK) : 'Not signed in')}
     ${link('#/settings', 'Business settings', 'Details on documents, numbers, deposit, tithe, targets')}
     ${link('#/backup', 'Backup and export', 'Save a copy of everything, or restore one')}
     ${link('#/pin', 'Lock with a PIN', LS.get('pin', null) ? 'PIN is on for this device' : 'Off')}
-    ${link('#/help', 'Help and setup', 'Install on phone, tablet or computer, connect, how sync works')}
+    ${link('#/help', 'Help and setup', 'Sign in, install on any device, how sync works')}
   </div>
   ${installBtn()}
-  <p class="small muted" style="text-align:center;margin-top:18px">Tongaa Books ${APP_VERSION} · This device: ${esc(ME || 'not set')} · <a href="#" data-act="who">change</a></p>`;
+  <p class="small muted" style="text-align:center;margin-top:18px">Tongaa Books ${APP_VERSION} · ${SESSION ? 'Signed in as ' + esc(SESSION.name) : 'Not signed in'}</p>`;
 }
 let installEvt = null;
 function installBtn() { return installEvt ? `<button class="btn primary block" data-act="install">Install Tongaa Books on this device</button>` : ''; }
@@ -795,7 +819,7 @@ function eDocForm(id, kind) {
     else {
       const job = get('jobs', ROUTE.q.job), cl = get('clients', ROUTE.q.client || (job && job.clientId));
       rec = { date: today(), clientId: cl ? cl.id : '', jobId: job ? job.id : '', subject: job ? jobName(job) : '', items: [], discounts: [], gov: !!(cl && cl.type === 'Government'),
-        notes: kind === 'quote' ? s.quoteNotes : s.invoiceNotes, terms: s.terms };
+        notes: kind === 'quote' ? s.quoteNotes : s.invoiceNotes, terms: s.terms, payTo: s.defaultBank || 'all' };
       if (kind === 'quote') { rec.validUntil = addDays(rec.date, num(s.quoteValidDays) || 14); rec.status = 'Open'; } else rec.dueDate = addDays(rec.date, num(s.invoiceDueDays) || 7);
       const combo = get('services', 'svc-combo');
       if (combo && combo.active !== false) rec.items.push({ name: combo.name, desc: combo.desc, qty: 1, rate: combo.price, serviceId: combo.id });
@@ -817,6 +841,7 @@ function eDocForm(id, kind) {
     <div class="row wrap"><button type="button" class="btn small" data-act="adddisc">+ Discount line</button><button type="button" class="btn small" data-act="referral">10% referral discount</button></div>
     <div class="hint">The standard price stays on the document and the discount shows as its own line.</div></fieldset>
   ${check('gov', d.gov, 'Government job: gross up prices ÷ 0.95 for the 5% withholding')}
+  ${banksOf(s).length ? field('Client pays into', sel('payTo', [['all', 'All accounts']].concat(banksOf(s).map(b => [b.id, b.label || 'Bank account'])), d.payTo || s.defaultBank || 'all')) : `<p class="hint">Add your bank accounts in More > Business settings to show them on documents.</p>`}
   <div class="totals" id="totals">${totalsHTML(d)}</div>
   ${field('Notes on the document', area('notes', d.notes))}${field('Terms', area('terms', d.terms))}
   ${kind === 'quote' && existing ? field('Status', sel('status', ['Open', 'Accepted', 'Declined', 'Invoiced'], d.status || 'Open')) : ''}`;
@@ -868,7 +893,12 @@ function vSettings() {
     ${field('Business name', inp('bizName', s.bizName))}${field('Tagline', inp('tagline', s.tagline))}${field('Owner name', inp('owner', s.owner))}
     ${field('Address', inp('address', s.address))}<div class="grid2">${field('Phone', inp('phone', s.phone, 'tel'))}${field('Email', inp('email', s.email, 'email'))}</div>
     <div class="grid2">${field('Facebook', inp('facebook', s.facebook))}${field('TIN', inp('tin', s.tin))}</div>
-    ${field('How to pay (bank details)', area('payInfo', s.payInfo, 'placeholder="e.g. ANZ Kiribati, account name, account number"'), 'Shown on quotes and unpaid invoices. Kept in your private Google Sheet, never in the app\'s code.')}
+  </fieldset>
+  <fieldset><legend>Bank accounts clients pay into</legend>
+    ${[0, 1, 2].map(i => { const b = banksOf(s)[i] || {}; return `<div class="line-item"><div class="small muted" style="font-weight:700">Account ${i + 1}${i ? ' (optional)' : ''}</div>
+      ${field('Name for this account', inp('bank_label_' + i, b.label || '', 'text', `placeholder="${['e.g. Tongaa Graphics (ANZ)', 'e.g. Baorina (ANZ)', 'e.g. another account'][i]}"`))}
+      ${field('Details shown to clients', area('bank_details_' + i, b.details || '', 'placeholder="Bank, account name, account number"'))}</div>`; }).join('')}
+    ${field('Show on new quotes and invoices', sel('defaultBank', [['all', 'All accounts above']].concat(banksOf(s).map(b => [b.id, b.label || 'Bank account'])), s.defaultBank || 'all'), 'You can also choose per quote or invoice. Kept in your private Google Sheet, never in the app\'s code.')}
   </fieldset>
   <fieldset><legend>Numbers</legend>
     <div class="grid3">${field('Quote prefix', inp('quotePrefix', s.quotePrefix))}${field('Invoice prefix', inp('invoicePrefix', s.invoicePrefix))}${field('Receipt prefix', inp('receiptPrefix', s.receiptPrefix))}</div>
@@ -877,7 +907,7 @@ function vSettings() {
   </fieldset>
   <fieldset><legend>Quotes and invoices</legend>
     <div class="grid3">${field('Deposit %', inp('depositPct', s.depositPct, 'number', 'min="0" max="100"'))}${field('Quote valid (days)', inp('quoteValidDays', s.quoteValidDays, 'number', 'min="1"'))}${field('Invoice due (days)', inp('invoiceDueDays', s.invoiceDueDays, 'number', 'min="0"'))}</div>
-    <div class="hint">Deposit terms are still your open decision (written standard 70%; in August you preferred 30%). Use 0 to hide the deposit line.</div>
+    <div class="hint">0 = clients pay the full amount online before the event (your choice, Dec 2026). Any other % only adds a quick "deposit" button when you record a payment; documents never show a payment plan.</div>
     ${field('Quote notes', area('quoteNotes', s.quoteNotes))}${field('Invoice notes', area('invoiceNotes', s.invoiceNotes))}${field('Terms', area('terms', s.terms))}${field('Receipt message', area('receiptNote', s.receiptNote))}
   </fieldset>
   <fieldset><legend>Tithe</legend>
@@ -892,17 +922,13 @@ function vSettings() {
   return formShell('Business settings', '#/more', inner, 'settings', 'main');
 }
 function vConnect() {
-  const c = CONN || {};
-  return `${backBtn('More', '#/more')}<h1 class="page">Google Sheet and sync</h1>
-  ${CONN ? `<div class="banner ${syncState === 'err' ? 'red' : 'green'}"><div><b>${syncState === 'err' ? 'Connected, but the last sync failed' : 'Connected'}</b>Last good sync: ${ago(LAST_OK)}. ${Object.keys(OUTBOX).length} change(s) waiting.${syncState === 'err' ? '<br>' + esc(syncMsg) : ''}</div></div>
-  <div class="actions"><button class="btn primary" data-act="syncnow">Sync now</button><button class="btn danger" data-act="disconnect">Disconnect this device</button></div>`
-  : `<div class="banner amber"><div><b>Not connected</b>Records are kept on this device only until you connect. Follow "Help and setup" to make your Google Sheet first.</div></div>`}
-  <form data-form="connect" autocomplete="off">
-    ${field('Who uses this device?', inp('me', ME, 'text', 'placeholder="Maraiti or Baorina" required'))}
-    ${field('Google Sheet web app link', inp('url', c.url, 'url', 'placeholder="https://script.google.com/macros/s/…/exec" required'), 'From Apps Script: Deploy > Manage deployments > Web app URL.')}
-    ${field('App key', inp('key', c.key, 'password', 'placeholder="tg-xxxxxx-xxxxxx-xxxxxx-xxxxxx" required'), 'In the Sheet: menu Tongaa Books > Show my app key. Send it to Baorina privately, never in a group chat.')}
-    <div class="savebar"><button class="btn primary" type="submit">${CONN ? 'Save and test' : 'Connect and upload'}</button></div>
-  </form>`;
+  const n = Object.keys(OUTBOX).length;
+  if (!SESSION) return `${backBtn('More', '#/more')}<h1 class="page">Account and sync</h1><div class="banner amber"><div><b>Not signed in</b>Records are kept on this device only until you sign in.</div></div><button class="btn primary" data-act="signin">Sign in with Google</button>`;
+  return `${backBtn('More', '#/more')}<h1 class="page">Account and sync</h1>
+  <div class="card"><div class="small muted">Signed in as</div><div style="font-size:19px;font-weight:800">${esc(SESSION.name)}</div><div class="muted">${esc(SESSION.email)}</div></div>
+  <div class="banner ${syncState === 'err' ? 'red' : n ? 'amber' : 'green'}"><div><b>${syncState === 'err' ? 'The last sync failed' : n ? n + ' change(s) waiting to upload' : 'Everything is saved in your Google Sheet'}</b>Last good sync: ${ago(LAST_OK)}.${syncState === 'err' ? '<br>' + esc(syncMsg) : ''}</div></div>
+  <div class="actions"><button class="btn primary" data-act="syncnow">Sync now</button><button class="btn danger" data-act="signout">Sign out of this device</button></div>
+  <p class="small muted">Signing out removes the records from this device only. They stay safe in your Google Sheet and come back when you sign in again.</p>`;
 }
 function vBackup() {
   const counts = COLS.filter(c => c !== 'settings').map(c => `${all(c).length} ${c}`).join(' · ');
@@ -917,17 +943,12 @@ function vBackup() {
 }
 function vHelp() {
   return `${backBtn('More', '#/more')}<h1 class="page">Help and setup</h1>
-  <div class="card"><h3>1. Make your Google Sheet (once, on a computer)</h3><ol class="small" style="padding-left:18px;margin:0">
-  <li>Sign in to Google with your own Tongaa Graphics Gmail (never the MOE account). Turn on 2-Step Verification first.</li>
-  <li>Open sheets.new and name it <b>Tongaa Books – Data</b>.</li>
-  <li>Extensions > Apps Script. Delete what is there, paste <b>Code.gs</b>, Save.</li>
-  <li>Choose <b>setup</b> at the top, press Run, and allow it (Advanced > Go to project > Allow). Your app key appears in the Execution log.</li>
-  <li>Deploy > New deployment > gear > <b>Web app</b>. Execute as: <b>Me</b>. Who has access: <b>Anyone</b>. Deploy, then copy the Web app URL.</li></ol></div>
-  <div class="card"><h3>2. Connect each device</h3><p class="small" style="margin:0">Phone, tablet or computer: More > Google Sheet and sync. Type your name, paste the link and the key, then Connect. Everything already on the device is uploaded.</p></div>
+  <div class="card"><h3>1. Sign in</h3><p class="small" style="margin:0">On any phone, tablet or computer, open the app and press <b>Sign in with Google</b>. Only the Google accounts listed in the <b>Users</b> tab of your Google Sheet can get in. Everything already on the device is uploaded after signing in.</p></div>
+  <div class="card"><h3>2. Add or remove a person</h3><p class="small" style="margin:0">In the Google Sheet, Users tab: one row per person (Google email, name, Active). Type <b>No</b> in Active to stop someone. They are signed out on their next sync.</p></div>
   <div class="card"><h3>3. Install the app</h3><p class="small" style="margin:0"><b>Samsung (Chrome):</b> ⋮ menu > Add to home screen > Install.<br><b>Huawei (Edge):</b> ⋯ menu > Add to phone > Install.<br><b>iPhone or iPad (Safari):</b> Share button > Add to Home Screen.<br><b>Computer or laptop (Chrome or Edge):</b> click the install icon at the right end of the address bar, then Install. It opens in its own window like a normal program.</p></div>
   <div class="card"><h3>How sync works</h3><p class="small" style="margin:0">Every change is saved on the device first, so the app works with no internet. When there is internet it goes to your Google Sheet and your other devices pick it up within a minute. The pill at the top shows the state: Synced, waiting, or a problem.</p></div>
   <div class="card"><h3>Upgrades never touch your records</h3><p class="small" style="margin:0">The app (code) and your records (the Google Sheet) are kept apart. A new version replaces only the code. Download a full backup before each upgrade anyway.</p></div>
-  <div class="card"><h3>If a phone or computer is lost</h3><p class="small" style="margin:0">In the Sheet: Tongaa Books > Make a new app key. Type the new key on each device you still use.</p></div>`;
+  <div class="card"><h3>If a phone or computer is lost</h3><p class="small" style="margin:0">In the Sheet: menu Tongaa Books > Sign out every device. Then sign in again on the devices you still use. Also change that Google account's password.</p></div>`;
 }
 function vPin() {
   const on = !!LS.get('pin', null);
@@ -949,7 +970,7 @@ const ACT = {
     const q = get('quotes', el.dataset.id); if (!q) return;
     const s = S(), date = today();
     const inv = save('invoices', { id: uid(), number: nextNumber('invoice', date), date, dueDate: addDays(date, num(s.invoiceDueDays) || 7), clientId: q.clientId, clientName: q.clientName, jobId: q.jobId, quoteId: q.id,
-      subject: q.subject, items: JSON.parse(JSON.stringify(q.items || [])), discounts: JSON.parse(JSON.stringify(q.discounts || [])), gov: q.gov, notes: s.invoiceNotes, terms: q.terms, total: docCalc(q).total });
+      subject: q.subject, items: JSON.parse(JSON.stringify(q.items || [])), discounts: JSON.parse(JSON.stringify(q.discounts || [])), gov: q.gov, payTo: q.payTo || '', notes: s.invoiceNotes, terms: q.terms, total: docCalc(q).total });
     save('quotes', Object.assign({}, q, { status: 'Invoiced', invoiceId: inv.id }));
     const j = get('jobs', q.jobId); if (j && j.status === 'Enquiry') save('jobs', Object.assign({}, j, { status: 'Booked' }));
     toast('Invoice ' + inv.number + ' made'); go('#/invoice/' + inv.id);
@@ -970,11 +991,12 @@ const ACT = {
   deldisc(el) { readEditor(); EDIT.rec.discounts.splice(+el.dataset.i, 1); redrawItems(); },
   referral() { readEditor(); const k = docCalc(EDIT.rec); EDIT.rec.discounts.push({ label: 'Referral discount (10%)', amount: r2(k.subtotal * 0.1) }); redrawItems(); },
   setamt(el) { const a = $('[name=amount]'); a.value = el.dataset.v; $('#tithepreview').innerHTML = titheLine(a.value); },
-  disconnect() { if (!confirm('Disconnect this device from the Google Sheet? Records stay on it and in the Sheet.')) return; CONN = null; LS.del('conn'); syncState = 'local'; render(); },
+  signout() { signOut(); },
+  signin() { showLogin(); },
   exportjson() { download('Tongaa-Books-backup-' + today() + '.json', JSON.stringify({ app: 'Tongaa Books', version: APP_VERSION, schema: SCHEMA, exportedAt: new Date().toISOString(), by: ME, data: DB }), 'application/json'); },
   csv(el) { exportCSV(el.dataset.y); },
   install() { if (installEvt) { installEvt.prompt(); installEvt = null; } },
-  who(el, e) { e.preventDefault(); askWho(true); }
+  noop() {}
 };
 const CHANGE = {
   addsvc(el) { if (!el.value) return; readEditor(); const v = get('services', el.value); if (v) EDIT.rec.items.push({ name: v.name, desc: v.desc, qty: 1, rate: v.price, serviceId: v.id }); el.value = ''; redrawItems(); },
@@ -1063,22 +1085,12 @@ const SUBMIT = {
     Object.keys(data).filter(k => k.startsWith('target_')).forEach(k => { const v = num(data[k]); const y = k.slice(7); if (v > 0) targets[y] = v; else delete targets[y]; delete data[k]; });
     ['quoteNext', 'invoiceNext', 'receiptNext', 'depositPct', 'quoteValidDays', 'invoiceDueDays', 'titheRate', 'bookingLimit'].forEach(k => { data[k] = num(data[k]); });
     if (!(data.titheRate > 0)) throw new Error('The tithe % must be more than 0.');
+    const banks = [];
+    [0, 1, 2].forEach(i => { const det = (data['bank_details_' + i] || '').trim(), lab = (data['bank_label_' + i] || '').trim(); if (det) banks.push({ id: 'b' + (i + 1), label: lab || 'Bank account ' + (i + 1), details: det }); delete data['bank_details_' + i]; delete data['bank_label_' + i]; });
+    data.banks = banks; data.payInfo = '';
+    if (data.defaultBank !== 'all' && !banks.some(b => b.id === data.defaultBank)) data.defaultBank = 'all';
     save('settings', Object.assign({}, DB.settings.main || {}, s, data, { id: 'main', targets }));
     toast('Settings saved'); go('#/more');
-  },
-  async connect(form, data) {
-    let url = data.url.trim(); const key = data.key.trim();
-    if (!/^https:\/\/script\.google(usercontent)?\.com\/|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(url)) throw new Error('The link must start with https://script.google.com/');
-    if (!data.me) throw new Error('Type who uses this device.');
-    ME = data.me; LS.set('me', ME);
-    const prev = CONN; CONN = { url, key };
-    const btn = $('button[type=submit]', form); btn.disabled = true; btn.textContent = 'Testing…';
-    try { await api({ action: 'ping' }); }
-    catch (e) { CONN = prev; btn.disabled = false; btn.textContent = 'Connect and upload'; throw e; }
-    LS.set('conn', CONN);
-    if (!prev || prev.url !== url) { COLS.forEach(c => Object.keys(DB[c]).forEach(id => queue(c, id))); LAST_PULL = 0; LS.set('lastPull', 0); persist(); }
-    toast('Connected. Uploading…');
-    await sync(true); go('#/connect');
   },
   async pin(form, data) {
     if (!data.pin) { LS.del('pin'); toast('PIN lock is off'); go('#/more'); return; }
@@ -1128,28 +1140,65 @@ let hiddenAt = 0;
 function lockScreen() {
   if (!LS.get('pin', null) || $('#lock')) return;
   const o = document.createElement('div'); o.className = 'overlay'; o.id = 'lock';
-  o.innerHTML = `<form class="box" autocomplete="off"><img src="logo.jpg" alt=""><h3>Enter your PIN</h3><input type="password" class="pinput" inputmode="numeric" pattern="[0-9]*" maxlength="6" autofocus><button class="btn primary block" style="margin-top:10px">Unlock</button><p class="small muted">Forgot it? Clear this site's data in the browser settings, then connect again. Your records are safe in the Google Sheet.</p></form>`;
+  o.innerHTML = `<form class="box" autocomplete="off"><img src="logo.jpg" alt=""><h3>Enter your PIN</h3><input type="password" class="pinput" inputmode="numeric" pattern="[0-9]*" maxlength="6" autofocus><button class="btn primary block" style="margin-top:10px">Unlock</button><p class="small muted">Forgot it? Clear this site's data in the browser settings, then sign in again. Your records are safe in the Google Sheet.</p></form>`;
   document.body.appendChild(o);
   const f = $('form', o), i = $('input', o); setTimeout(() => i.focus(), 50);
   f.onsubmit = async e => { e.preventDefault(); if (await sha(i.value) === LS.get('pin', '')) o.remove(); else { f.classList.remove('shake'); void f.offsetWidth; f.classList.add('shake'); i.value = ''; } };
 }
-function askWho(force) {
-  if (ME && !force) return;
-  const o = document.createElement('div'); o.className = 'overlay'; o.id = 'who';
-  o.innerHTML = `<div class="box"><img src="logo.jpg" alt=""><h3>Who uses this device?</h3><p class="small muted">Each change is marked with this name.</p>
-  <div class="row" style="justify-content:center;margin:10px 0"><button class="btn primary" data-n="Maraiti">Maraiti</button><button class="btn primary" data-n="Baorina">Baorina</button></div>
-  <div class="row"><input type="text" placeholder="Another name" id="whoname"><button class="btn" id="whook">OK</button></div></div>`;
+// ---- Google sign-in (only the emails in the Sheet's Users tab are let in)
+function showLogin(msg) {
+  if ($('#login')) { if (msg) $('#loginmsg').textContent = msg; return; }
+  const o = document.createElement('div'); o.className = 'overlay'; o.id = 'login';
+  const ready = SHEET_URL && CLIENT_ID;
+  o.innerHTML = `<div class="box"><img src="logo.jpg" alt=""><h3 style="margin:6px 0 4px">Tongaa Books</h3>
+    <p class="small muted" style="margin:0 0 14px">Sign in with the Google account of Maraiti or Baorina.</p>
+    ${ready ? '<div id="gbtn" style="display:flex;justify-content:center;min-height:44px"></div>' : '<div class="banner red"><div><b>Setup not finished</b>config.js needs the Google Sheet link and the Google Client ID.</div></div>'}
+    <p class="small" id="loginmsg" style="color:var(--red);min-height:18px;margin:10px 0 0">${esc(msg || '')}</p>
+    <p class="small" id="gsimsg" style="color:var(--red);margin:4px 0 0"></p>
+    <p class="small muted" style="margin:8px 0 0">Once signed in, the app also works with no internet.</p></div>`;
   document.body.appendChild(o);
-  const set = n => { if (!n) return; ME = n; LS.set('me', n); o.remove(); render(); };
-  $$('[data-n]', o).forEach(b => { b.onclick = () => set(b.dataset.n); });
-  $('#whook', o).onclick = () => set($('#whoname', o).value.trim());
+  if (!ready) return;
+  const draw = () => {
+    try {
+      google.accounts.id.initialize({ client_id: CLIENT_ID, callback: r => loginWithIdToken(r.credential), auto_select: false, cancel_on_tap_outside: true });
+      google.accounts.id.renderButton($('#gbtn'), { theme: 'filled_black', size: 'large', shape: 'pill', text: 'signin_with', width: 280 });
+    } catch (e) { $('#gsimsg').textContent = 'Google sign-in could not start. Check the internet and reload.'; }
+  };
+  if (window.google && google.accounts && google.accounts.id) draw();
+  else {
+    const sc = document.createElement('script'); sc.src = 'https://accounts.google.com/gsi/client'; sc.async = true;
+    sc.onload = draw; sc.onerror = () => { $('#gsimsg').textContent = 'Cannot reach Google sign-in. Connect to the internet, then reload.'; };
+    document.head.appendChild(sc);
+  }
+}
+async function loginWithIdToken(idToken) {
+  const m = $('#loginmsg'); if (m) { m.style.color = 'var(--muted)'; m.textContent = 'Checking…'; }
+  try {
+    const r = await api({ action: 'login', idToken });
+    const firstTime = LS.get('syncedUrl', '') !== SHEET_URL || (SESSION && SESSION.email !== r.email);
+    SESSION = { token: r.session, email: r.email, name: r.name }; ME = r.name;
+    LS.set('session', SESSION); LS.set('me', ME); refreshConn();
+    if (firstTime) { COLS.forEach(c => Object.keys(DB[c]).forEach(id => queue(c, id))); LAST_PULL = 0; LS.set('lastPull', 0); LS.set('syncedUrl', SHEET_URL); persist(); }
+    const o = $('#login'); if (o) o.remove();
+    toast('Signed in as ' + r.name); render(); sync();
+  } catch (e) { if (m) { m.style.color = 'var(--red)'; m.textContent = e.message; } }
+}
+function signedOut(msg) { SESSION = null; LS.del('session'); refreshConn(); syncState = 'local'; pill(); showLogin(msg); }
+async function signOut() {
+  const n = Object.keys(OUTBOX).length;
+  if (n && CONN) await sync(true);
+  const left = Object.keys(OUTBOX).length;
+  if (!confirm(left ? left + ' change(s) are NOT saved to the Google Sheet yet and will be lost. Sign out anyway?' : 'Sign out of this device? Your records stay safe in the Google Sheet.')) return;
+  try { if (CONN) await api({ action: 'logout' }); } catch (e) { /* signed out on this device anyway */ }
+  ['db', 'outbox', 'lastPull', 'lastOk', 'session', 'me', 'syncedUrl', 'pin'].forEach(k => LS.del(k));
+  location.hash = '#/home'; location.reload();
 }
 
 // ------------------------------------------------------------------ wiring
 document.addEventListener('click', e => {
   const a = e.target.closest('[data-act]');
   if (a && ACT[a.dataset.act] && a.tagName !== 'SELECT' && a.tagName !== 'INPUT') { e.preventDefault(); ACT[a.dataset.act](a, e); }
-  if (e.target.closest('#syncpill')) { if (CONN) sync(true).then(() => { if (!isEditing()) render(); }); else go('#/connect'); }
+  if (e.target.closest('#syncpill')) { if (CONN) sync(true).then(() => { if (!isEditing()) render(); }); else showLogin(); }
 });
 document.addEventListener('change', e => {
   const el = e.target;
@@ -1204,5 +1253,5 @@ if (navigator.storage && navigator.storage.persist) navigator.storage.persist().
 initDB();
 render();
 lockScreen();
-askWho();
+if (!SESSION) showLogin();
 if (CONN) scheduleSync(600);
