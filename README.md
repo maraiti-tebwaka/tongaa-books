@@ -2,7 +2,7 @@
 
 The private business app for **Tongaa Graphics** (Banraeaba, South Tarawa). Bookings, quotations, invoices, receipts, income, expenses, tithe and growth, for Maraiti and Baorina on their phones.
 
-Version 2.5.1 · 9 December 2026
+Version 2.6.0 · 9 December 2026
 
 ---
 

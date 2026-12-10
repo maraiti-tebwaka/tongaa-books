@@ -7,7 +7,7 @@
  *  - If a saved field must change shape, raise SCHEMA and add a step to migrate().
  */
 'use strict';
-const APP_VERSION = '2.5.1';
+const APP_VERSION = '2.6.0';
 const SCHEMA = 1;
 const COLS = ['settings', 'services', 'clients', 'jobs', 'quotes', 'invoices', 'payments', 'expenses', 'tithes', 'ratecards'];
 // tables added after the first Google Sheet back end: if the Sheet's script is older, keep them waiting instead of dropping them
@@ -140,6 +140,8 @@ function initDB() {
   COLS.forEach(c => { if (!DB[c] || typeof DB[c] !== 'object') DB[c] = {}; });
   // starter price lists: added once, with an old timestamp so anything already in the Sheet wins
   DEFAULT_RATECARDS.forEach((r, i) => { if (!DB.ratecards[r.id]) { DB.ratecards[r.id] = Object.assign({ payment: RC_PAY, notes: RC_NOTE, active: true, sort: i, _v: SCHEMA, createdAt: 1, updatedAt: 1, updatedBy: 'setup' }, JSON.parse(JSON.stringify(r))); queue('ratecards', r.id); } });
+  // Dec 2026: event packages now live in Event price lists, so the old Business Plan event items are hidden (only if never edited)
+  ['svc-combo', 'svc-photo', 'svc-video', 'svc-wedding'].forEach(id => { const v = DB.services[id]; if (v && v.active !== false && v.updatedBy === 'setup' && !v.deleted) { DB.services[id] = Object.assign({}, v, { active: false, updatedAt: Date.now(), updatedBy: ME || 'update' }); queue('services', id); } });
   // Dec 2026: full-event coverage promotion. Only touches starter lists still showing the old wording.
   DEFAULT_RATECARDS.forEach(r => { const cur = DB.ratecards[r.id]; if (cur && cur.coverage === RC_OLD_COVER[r.id]) { DB.ratecards[r.id] = Object.assign({}, cur, { coverage: r.coverage, notes: cur.notes || RC_NOTE, updatedAt: Date.now(), updatedBy: ME || 'update' }); queue('ratecards', r.id); } });
   migrate();
@@ -776,12 +778,14 @@ function vClient(id) {
 }
 function vServices() {
   const list = all('services').sort((a, b) => (a.sort || 0) - (b.sort || 0) || a.name.localeCompare(b.name));
-  return `${backBtn('More', '#/more')}<h1 class="page">Price list</h1><p class="sub">Standard prices from your Business Plan. Discounts go on the quote or invoice as a separate line, so the standard price stays visible.</p>
+  return `${backBtn('More', '#/more')}<h1 class="page">Price list</h1><p class="sub">Other services for quotes and invoices. Event packages (weddings, birthdays, graduations…) come from <a href="#/ratecards">Event price lists</a> and show in quotes automatically. Faded items are hidden from quotes; open one and tick "Show in the price list" to use it again. Discounts go on the quote or invoice as a separate line.</p>
   <div class="list">${list.map(v => `<a class="card tap item" href="#/edit/service/${esc(v.id)}" style="text-decoration:none;color:inherit;${v.active === false ? 'opacity:.5' : ''}"><div class="grow"><div class="t">${esc(v.name)}</div><div class="m">${esc(v.desc || '')}</div></div><div class="amt">${money(v.price)}</div></a>`).join('')}</div>
   <a class="fab" href="#/edit/service/new">+ Service</a>`;
 }
 
 // ------------------------------------------------------------------ EVENT PRICE LISTS
+// "Weddings" + "Photos Only" -> "Wedding: Photos Only" (event name made singular for the quote line)
+function rcItemName(ev, pkg) { const e = String(ev || '').trim().replace(/ies$/i, 'y').replace(/(Parties)$/i, 'Party').replace(/s$/i, ''); return (e ? e + ': ' : '') + pkg; }
 function rcSorted() { return all('ratecards').sort((a, b) => (a.sort || 0) - (b.sort || 0) || String(a.event).localeCompare(String(b.event))); }
 function rcPackages(d) { return (Array.isArray(d.packages) ? d.packages : []).filter(p => p && (p.name || p.price)); }
 function vRatecards() {
@@ -844,6 +848,13 @@ function eRatecard(id) {
   <div class="grid2">${field('Prices from (optional)', inp('validFrom', d.validFrom, 'date'))}${field('Order in the list', inp('sort', d.sort != null ? d.sort : 10, 'number', 'step="1"'))}</div>
   ${check('active', d.active !== false, 'Show this event in the list')}`;
   return formShell(r ? 'Edit ' + (d.event || 'event') : 'New event price list', r ? '#/ratecard/' + id : '#/ratecards', inner, 'ratecard', id, 'ratecards');
+}
+
+// one menu for quotes and invoices: event packages (from Event price lists) first, then other services
+function addPicker(svcs) {
+  const og = (label, opts) => opts.length ? `<optgroup label="${esc(label)}">${opts.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join('')}</optgroup>` : '';
+  const ev = rcSorted().filter(r => r.active !== false).map(r => og(r.event, rcPackages(r).map((p, i) => ['rc:' + r.id + ':' + i, p.name + ' — ' + money(num(p.price))]))).join('');
+  return `<select name="_addsvc" data-act-change="addsvc" style="flex:1"><option value="">+ Add from price list…</option>${ev}${og(ev ? 'Other services' : 'Price list', svcs.map(v => [v.id, v.name + ' — ' + money(v.price)]))}</select>`;
 }
 
 // ------------------------------------------------------------------ EDIT FORMS
@@ -912,8 +923,6 @@ function eDocForm(id, kind) {
       rec = { date: today(), clientId: cl ? cl.id : '', jobId: job ? job.id : '', subject: job ? jobName(job) : '', items: [], discounts: [], gov: !!(cl && cl.type === 'Government'),
         notes: kind === 'quote' ? s.quoteNotes : s.invoiceNotes, terms: s.terms, payTo: s.defaultBank || 'all' };
       if (kind === 'quote') { rec.validUntil = addDays(rec.date, num(s.quoteValidDays) || 14); rec.status = 'Open'; } else rec.dueDate = addDays(rec.date, num(s.invoiceDueDays) || 7);
-      const combo = get('services', 'svc-combo');
-      if (combo && combo.active !== false) rec.items.push({ name: combo.name, desc: combo.desc, qty: 1, rate: combo.price, serviceId: combo.id });
     }
     EDIT = { kind, id, rec };
   }
@@ -926,7 +935,7 @@ function eDocForm(id, kind) {
   ${field('Subject', inp('subject', d.subject, 'text', 'placeholder="e.g. 1st Birthday | Tekoba Iaokabu"'))}
   <div class="grid2">${field('Date', inp('date', d.date, 'date', 'required'))}${kind === 'quote' ? field('Valid until', inp('validUntil', d.validUntil, 'date')) : field('Due date', inp('dueDate', d.dueDate, 'date'))}</div>
   <fieldset><legend>Items</legend><div id="items">${itemsHTML(d)}</div>
-    <div class="row wrap">${sel('_addsvc', [['', '+ Add from price list…']].concat(svcs.map(v => [v.id, v.name + ' — ' + money(v.price)])), '', 'data-act-change="addsvc" style="flex:1"')}<button type="button" class="btn small" data-act="additem">+ Custom line</button></div>
+    <div class="row wrap">${addPicker(svcs)}<button type="button" class="btn small" data-act="additem">+ Custom line</button></div>
   </fieldset>
   <fieldset><legend>Discount</legend><div id="discounts">${discHTML(d)}</div>
     <div class="row wrap"><button type="button" class="btn small" data-act="adddisc">+ Discount line</button><button type="button" class="btn small" data-act="referral">10% referral discount</button></div>
@@ -1118,7 +1127,15 @@ const ACT = {
   noop() {}
 };
 const CHANGE = {
-  addsvc(el) { if (!el.value) return; readEditor(); const v = get('services', el.value); if (v) EDIT.rec.items.push({ name: v.name, desc: v.desc, qty: 1, rate: v.price, serviceId: v.id }); el.value = ''; redrawItems(); },
+  addsvc(el) {
+    if (!el.value) return; readEditor();
+    const m = /^rc:(.+):(\d+)$/.exec(el.value);
+    if (m) {
+      const r = get('ratecards', m[1]), p = r && rcPackages(r)[+m[2]];
+      if (p) EDIT.rec.items.push({ name: rcItemName(r.event, p.name), desc: [p.desc, r.coverage && 'Coverage: ' + r.coverage].filter(Boolean).join(' '), qty: 1, rate: r2(num(p.price)), rateCard: r.id });
+    } else { const v = get('services', el.value); if (v) EDIT.rec.items.push({ name: v.name, desc: v.desc, qty: 1, rate: v.price, serviceId: v.id }); }
+    el.value = ''; redrawItems();
+  },
   year(el) { go('#/money?tab=growth&y=' + el.value); },
   importjson(el) { const f = el.files && el.files[0]; if (f) importJSON(f); }
 };
