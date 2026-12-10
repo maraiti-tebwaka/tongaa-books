@@ -1,6 +1,6 @@
 /* Tongaa Books service worker: keeps the app working with no internet.
    Bump CACHE (and APP_VERSION in app.js) for every new version. */
-const CACHE = 'tongaa-books-2.4.0';
+const CACHE = 'tongaa-books-2.5.1';
 const FILES = ['./', 'index.html', 'config.js', 'app.js', 'logo.png', 'lib/html2canvas.min.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {

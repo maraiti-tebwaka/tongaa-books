@@ -7,9 +7,11 @@
  *  - If a saved field must change shape, raise SCHEMA and add a step to migrate().
  */
 'use strict';
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.5.1';
 const SCHEMA = 1;
-const COLS = ['settings', 'services', 'clients', 'jobs', 'quotes', 'invoices', 'payments', 'expenses', 'tithes'];
+const COLS = ['settings', 'services', 'clients', 'jobs', 'quotes', 'invoices', 'payments', 'expenses', 'tithes', 'ratecards'];
+// tables added after the first Google Sheet back end: if the Sheet's script is older, keep them waiting instead of dropping them
+const NEW_TABLES = ['ratecards'];
 const P = 'tb1.';
 
 // ------------------------------------------------------------------ defaults
@@ -41,6 +43,23 @@ const DEFAULT_SETTINGS = {
   receiptNote: 'Thank you for your payment. Kam bati n rabwa!'
 };
 // Standard price list, Business Plan Nov 2026. Combo first: offer it first.
+// Event price lists (one A4 page each, sent to people who ask "how much for a ...?")
+const RC_NOTE = 'Special offer: we stay from the start of your event until it ends, with no extra charge for late finishes.';
+const RC_OLD_COVER = { 'rc-wedding': 'Morning ceremony, reception, then the couple and bridal party photoshoot.', 'rc-birthday': 'Night only, during the party (up to 4 hours).', 'rc-graduation': 'Daytime only: the ceremony plus family photos.' };
+const RC_PAY = 'Please pay in full by bank transfer before the event date to confirm your booking.\nPayment timing can be discussed and agreed if needed.\nUse your name as the payment reference. An official receipt is sent once payment is received.\nCash is not collected on the event day.';
+const DEFAULT_RATECARDS = [
+  { id: 'rc-wedding', event: 'Weddings', coverage: 'Morning ceremony, reception, then the couple and bridal party photoshoot. From the start of the wedding until it ends.', packages: [
+    { name: 'Photos Only', desc: 'Edited photos of the ceremony, the reception and the couple and bridal party photoshoot.', price: 250 },
+    { name: 'Photos + Highlight Video', desc: 'All the photos, plus a highlight video of the wedding (less than 30 minutes).', price: 350 },
+    { name: 'Photos + Highlight + Full Film', desc: 'All the photos, the highlight video, and the full film of the wedding.', price: 400 }] },
+  { id: 'rc-birthday', event: 'Birthday Parties', coverage: 'Night only, from the start of the party until it ends, even when the party finishes late.', packages: [
+    { name: 'Photos Only', desc: 'Edited photos of the party.', price: 200 },
+    { name: 'Photos + Highlight Video', desc: 'All the photos, plus a highlight video of the party (less than 30 minutes).', price: 250 },
+    { name: 'Photos + Highlight + Full Film', desc: 'All the photos, the highlight video, and the full film of the party.', price: 350 }] },
+  { id: 'rc-graduation', event: 'Graduations', coverage: 'Daytime only: the ceremony plus family photos, from start to finish.', packages: [
+    { name: 'Photos Only', desc: 'Edited photos of the ceremony and family photos.', price: 200 },
+    { name: 'Photos + Highlight Video', desc: 'All the photos, plus a highlight video of the day (less than 30 minutes).', price: 300 }] }
+];
 const DEFAULT_SERVICES = [
   { id: 'svc-combo', name: 'Photo + Video Combo', desc: 'Full event coverage, photos and highlight video', price: 450, category: 'Combo' },
   { id: 'svc-photo', name: 'Photo Only, Standard', desc: 'Up to 4 hours coverage, 50+ edited photos', price: 250, category: 'Photography' },
@@ -119,6 +138,10 @@ function initDB() {
     DB.settings.main = { id: 'main', _v: SCHEMA, createdAt: 1, updatedAt: 1, updatedBy: 'setup' }; queue('settings', 'main');
   }
   COLS.forEach(c => { if (!DB[c] || typeof DB[c] !== 'object') DB[c] = {}; });
+  // starter price lists: added once, with an old timestamp so anything already in the Sheet wins
+  DEFAULT_RATECARDS.forEach((r, i) => { if (!DB.ratecards[r.id]) { DB.ratecards[r.id] = Object.assign({ payment: RC_PAY, notes: RC_NOTE, active: true, sort: i, _v: SCHEMA, createdAt: 1, updatedAt: 1, updatedBy: 'setup' }, JSON.parse(JSON.stringify(r))); queue('ratecards', r.id); } });
+  // Dec 2026: full-event coverage promotion. Only touches starter lists still showing the old wording.
+  DEFAULT_RATECARDS.forEach(r => { const cur = DB.ratecards[r.id]; if (cur && cur.coverage === RC_OLD_COVER[r.id]) { DB.ratecards[r.id] = Object.assign({}, cur, { coverage: r.coverage, notes: cur.notes || RC_NOTE, updatedAt: Date.now(), updatedBy: ME || 'update' }); queue('ratecards', r.id); } });
   migrate();
   persist();
 }
@@ -241,6 +264,7 @@ async function api(body) {
   if (!j.ok) throw new Error(j.error === 'auth' ? 'Google sign-in failed. Please try again.' : 'Google Sheet error: ' + j.error);
   return j;
 }
+let needServerUpdate = false;
 async function sync(manual) {
   if (!CONN) { syncState = 'local'; pill(); return false; }
   if (syncing) { again = true; return false; }
@@ -261,6 +285,7 @@ async function sync(manual) {
         const k = x.c + '/' + x.id, cur = DB[x.c] && DB[x.c][x.id];
         if (!cur || cur.updatedAt !== sent[k]) return; // changed again meanwhile: send next time
         if (x.status === 'stale' && x.r) { DB[x.c][x.id] = x.r; changed = true; }
+        if (x.status === 'bad' && NEW_TABLES.includes(x.c)) { needServerUpdate = true; return; } // the Sheet's script is older: keep it waiting
         if (x.status !== 'ok' && x.status !== 'stale') console.warn('Not saved to Sheet', x);
         delete OUTBOX[k];
       });
@@ -325,7 +350,7 @@ function render() {
   try {
     const V = {
       home: vHome, jobs: vJobs, job: () => vJob(b), sales: vSales, quote: () => vDoc('quote', b), invoice: () => vDoc('invoice', b), receipt: () => vDoc('receipt', b),
-      money: vMoney, more: vMore, clients: vClients, client: () => vClient(b), services: vServices, settings: vSettings, connect: vConnect, backup: vBackup, help: vHelp, pin: vPin,
+      money: vMoney, more: vMore, clients: vClients, client: () => vClient(b), services: vServices, ratecards: vRatecards, ratecard: () => vRatecard(b), settings: vSettings, connect: vConnect, backup: vBackup, help: vHelp, pin: vPin,
       pay: () => vPay(b), edit: () => vEdit(b, c)
     };
     html = (V[a] || vHome)();
@@ -713,6 +738,7 @@ function vMore() {
   const link = (h, t, d) => `<a class="card tap item" href="${h}" style="text-decoration:none;color:inherit"><div class="grow"><div class="t">${t}</div><div class="m">${d}</div></div><span>›</span></a>`;
   return `<h1 class="page">More</h1><div class="list">
     ${link('#/clients', 'Clients', all('clients').length + ' clients')}
+    ${link('#/ratecards', 'Event price lists', 'One A4 page per event to send to people who ask for prices')}
     ${link('#/services', 'Price list', 'Packages and prices used in quotes')}
     ${link('#/connect', 'Account and sync', SESSION ? 'Signed in as ' + esc(SESSION.email) + ' · last sync ' + ago(LAST_OK) : 'Not signed in')}
     ${link('#/settings', 'Business settings', 'Details on documents, numbers, deposit, tithe, targets')}
@@ -755,9 +781,74 @@ function vServices() {
   <a class="fab" href="#/edit/service/new">+ Service</a>`;
 }
 
+// ------------------------------------------------------------------ EVENT PRICE LISTS
+function rcSorted() { return all('ratecards').sort((a, b) => (a.sort || 0) - (b.sort || 0) || String(a.event).localeCompare(String(b.event))); }
+function rcPackages(d) { return (Array.isArray(d.packages) ? d.packages : []).filter(p => p && (p.name || p.price)); }
+function vRatecards() {
+  const list = rcSorted();
+  return `${backBtn('More', '#/more')}<h1 class="page">Event price lists</h1>
+  <p class="sub">One A4 page for each kind of event. Open one, then save it as an image (JPG) for Messenger or as a PDF.</p>
+  ${needServerUpdate ? '<div class="banner red"><div><b>Not saved to the Google Sheet yet.</b> Paste the new Code.gs into Apps Script and deploy a new version. Until then, price list changes stay on this device.</div></div>' : ''}
+  ${list.length ? `<div class="list">${list.map(r => { const ps = rcPackages(r); const lo = ps.length ? Math.min(...ps.map(p => num(p.price))) : 0;
+    return `<a class="card tap item" href="#/ratecard/${esc(r.id)}" style="text-decoration:none;color:inherit;${r.active === false ? 'opacity:.5' : ''}"><div class="grow"><div class="t">${esc(r.event)}</div><div class="m">${ps.length} package${ps.length === 1 ? '' : 's'}${ps.length ? ' · from ' + money0(lo) : ''}${r.active === false ? ' · hidden' : ''}</div></div><span>›</span></a>`; }).join('')}</div>` : '<div class="card empty">No event price lists yet.</div>'}
+  <a class="fab" href="#/edit/ratecard/new">+ Event</a>`;
+}
+function rcHTML(d) {
+  const s = S();
+  const contact = [s.phone && 'Phone ' + s.phone, s.email, s.facebook && 'Facebook: ' + s.facebook].filter(Boolean).map(esc).join(' &nbsp;·&nbsp; ');
+  const pay = String(d.payment || '').split('\n').map(x => x.trim()).filter(Boolean);
+  const ps = rcPackages(d);
+  return `<article class="doc rc" id="doc">
+    <div class="doc-head"><img src="logo.png" alt="${esc(s.bizName)}"><div class="doc-title"><h1>PRICE LIST</h1><div class="rc-event">${esc(d.event || '')}</div>${d.validFrom ? `<div>Prices from ${fdate(d.validFrom)}</div>` : ''}</div></div>
+    <div class="doc-body">
+      ${d.coverage ? `<div class="rc-cover"><h4>What we cover</h4>${esc(d.coverage)}</div>` : ''}
+      <table class="rc-table"><thead><tr><th>Package</th><th class="n">Price</th></tr></thead><tbody>
+      ${ps.map(p => `<tr><td><div class="rc-name">${esc(p.name || '')}</div>${p.desc ? `<div class="desc">${esc(p.desc)}</div>` : ''}</td><td class="n rc-price">${money0(num(p.price))}</td></tr>`).join('')}
+      </tbody></table>
+      <p class="rc-aud">All prices are in Australian dollars (AUD).</p>
+      ${d.notes ? `<div class="doc-box"><h4>Good to know</h4>${esc(d.notes)}</div>` : ''}
+      ${pay.length ? `<div class="doc-box rc-pay"><h4>Payment</h4><ul>${pay.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+      <div class="rc-contact"><b>To book, message ${esc(s.bizName)}</b>${contact ? '<br>' + contact : ''}</div>
+    </div>
+    <div class="doc-foot"><b>${esc(s.bizName)}</b> · ${esc(s.tagline)}</div>
+  </article>`;
+}
+function rcFileName(d) { return (S().bizName + ' Price List - ' + (d.event || 'Event')).replace(/[\\/:*?"<>|]+/g, '-'); }
+function vRatecard(id) {
+  const d = get('ratecards', id);
+  if (!d) return backBtn('Event price lists', '#/ratecards') + '<div class="card empty">Not found.</div>';
+  const nm = esc(rcFileName(d));
+  return `${backBtn('Event price lists', '#/ratecards')}<h1 class="page noprint">${esc(d.event)}</h1>
+    <div class="docwrap"><div class="docside noprint">
+    <div class="actions"><button class="btn primary" data-act="jpg" data-kind="ratecard" data-id="${esc(id)}" data-name="${nm}">Save as image (JPG)</button><button class="btn" data-act="print" data-kind="ratecard" data-id="${esc(id)}" data-name="${nm}">Print / PDF</button><a class="btn" href="#/edit/ratecard/${esc(id)}">Edit prices</a></div>
+    </div><div class="docmain">${rcHTML(d)}</div>
+    <div class="docside2 noprint"><p class="small muted">Image (JPG): best for Messenger. On a phone it opens the share menu so you can send it straight away. Print / PDF: for NGOs, government and businesses that need a formal PDF. Both are A4.</p></div></div>`;
+}
+function eRatecard(id) {
+  const r = id !== 'new' ? get('ratecards', id) : null;
+  const d = r || { event: '', coverage: '', packages: [], payment: RC_PAY, notes: '', active: true };
+  const ps = rcPackages(d).slice();
+  const rows = Math.max(6, ps.length + 1);
+  let pk = '';
+  for (let i = 0; i < rows; i++) {
+    const p = ps[i] || {};
+    pk += `<div class="card" style="background:#FBFBFC;padding:10px 12px;margin:8px 0"><div class="small muted" style="margin-bottom:4px">Package ${i + 1}${i >= ps.length ? ' (leave empty if not needed)' : ''}</div>
+      <div class="grid2">${field('Name', inp('p_name_' + i, p.name, 'text', 'placeholder="e.g. Photos Only"'))}${field('Price (AUD)', inp('p_price_' + i, p.price, 'number', 'step="1" min="0" inputmode="decimal"'))}</div>
+      ${field("What's included", area('p_desc_' + i, p.desc, 'rows="2"'))}</div>`;
+  }
+  const inner = `${field('Event', inp('event', d.event, 'text', 'required placeholder="e.g. Weddings, Birthday Parties, Church Events"'))}
+  ${field('What you cover', area('coverage', d.coverage, 'rows="2" placeholder="e.g. Night only, during the party (up to 4 hours)."'))}
+  <fieldset><legend>Packages</legend>${pk}</fieldset>
+  ${field('Good to know (optional)', area('notes', d.notes, 'rows="2" placeholder="e.g. Delivery time, travel to outer islands, extra hours"'))}
+  ${field('Payment (one point per line)', area('payment', d.payment, 'rows="5"'))}
+  <div class="grid2">${field('Prices from (optional)', inp('validFrom', d.validFrom, 'date'))}${field('Order in the list', inp('sort', d.sort != null ? d.sort : 10, 'number', 'step="1"'))}</div>
+  ${check('active', d.active !== false, 'Show this event in the list')}`;
+  return formShell(r ? 'Edit ' + (d.event || 'event') : 'New event price list', r ? '#/ratecard/' + id : '#/ratecards', inner, 'ratecard', id, 'ratecards');
+}
+
 // ------------------------------------------------------------------ EDIT FORMS
 function vEdit(kind, id) {
-  const fn = { job: eJob, client: eClient, service: eService, quote: eDocForm, invoice: eDocForm, expense: eExpense, tithe: eTithe }[kind];
+  const fn = { job: eJob, client: eClient, service: eService, ratecard: eRatecard, quote: eDocForm, invoice: eDocForm, expense: eExpense, tithe: eTithe }[kind];
   return fn ? fn(id, kind) : '<div class="card empty">Unknown form.</div>';
 }
 function formShell(title, fb, inner, name, id, delC) {
@@ -953,7 +1044,7 @@ function vHelp() {
 function vPin() {
   const on = !!LS.get('pin', null);
   return `${backBtn('More', '#/more')}<h1 class="page">Lock with a PIN</h1><p class="sub">Asks for a PIN when the app opens and after 3 minutes away. For this device only. Useful when others use it.</p>
-  <form data-form="pin" autocomplete="off">${field(on ? 'New PIN (leave empty to turn the lock off)' : 'Choose a 4 to 6 digit PIN', inp('pin', '', 'password', 'inputmode="numeric" pattern="[0-9]*" maxlength="6"'))}
+  <form data-form="pin" autocomplete="off">${field(on ? 'New PIN (leave empty to turn the lock off)' : 'Choose a 4 to 6 digit PIN', inp('tb-newpin', '', 'text', 'class="masked" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" data-lpignore="true" data-1p-ignore="true"'))}
   <div class="savebar"><button class="btn primary" type="submit">${on ? 'Save' : 'Turn on'}</button></div></form>`;
 }
 
@@ -977,21 +1068,22 @@ const ACT = {
   },
   print(el) {
     const kind = el.dataset.kind, d = get(kind === 'receipt' ? 'payments' : kind + 's', el.dataset.id);
-    const old = document.title; document.title = ((kind === 'receipt' ? d.receiptNo : d.number) + ' ' + (d.clientName || '')).trim();
+    const old = document.title; document.title = el.dataset.name || ((kind === 'receipt' ? d.receiptNo : d.number) + ' ' + (d.clientName || '')).trim();
     const restore = () => { document.title = old; window.removeEventListener('afterprint', restore); };
     window.addEventListener('afterprint', restore); window.print(); setTimeout(restore, 4000);
   },
   async jpg(el) {
     const kind = el.dataset.kind, d = get(kind === 'receipt' ? 'payments' : kind + 's', el.dataset.id); if (!d) return;
     const src = $('.docmain .doc'); if (!src) return;
-    const name = ((kind === 'receipt' ? d.receiptNo : d.number) + ' ' + (d.clientName || '')).trim().replace(/[\\/:*?"<>|]+/g, '-') + '.jpg';
+    const name = (el.dataset.name || ((kind === 'receipt' ? d.receiptNo : d.number) + ' ' + (d.clientName || '')).trim()).replace(/[\\/:*?"<>|]+/g, '-') + '.jpg';
     const label = el.textContent; el.disabled = true; el.textContent = 'Making image...';
     const box = document.createElement('div');
     try {
       if (!window.html2canvas) await new Promise((ok, bad) => { const sc = document.createElement('script'); sc.src = 'lib/html2canvas.min.js'; sc.onload = ok; sc.onerror = () => bad(new Error('load')); document.head.appendChild(sc); });
       // a fixed A4-like width, so the picture looks the same from a phone or a laptop
       box.style.cssText = 'position:fixed;left:-10000px;top:0;width:800px;background:#fff';
-      const copy = src.cloneNode(true); copy.style.cssText = 'margin:0;box-shadow:none;border-radius:0;max-width:none;width:800px';
+      const copy = src.cloneNode(true); copy.style.cssText = 'margin:0;box-shadow:none;border-radius:0;max-width:none;width:800px;min-height:1131px;display:flex;flex-direction:column'; // A4 shape: 210 x 297
+      const foot = copy.querySelector('.doc-foot'); if (foot) foot.style.marginTop = 'auto';
       box.appendChild(copy); document.body.appendChild(box);
       await Promise.all([...copy.querySelectorAll('img')].map(i => i.complete ? 1 : new Promise(r => { i.onload = i.onerror = r; })));
       const canvas = await window.html2canvas(copy, { scale: 2, backgroundColor: '#ffffff', logging: false, windowWidth: 800 });
@@ -1057,6 +1149,22 @@ const SUBMIT = {
     if (old && old.name !== rec.name) ['jobs', 'quotes', 'invoices', 'payments'].forEach(c => all(c).filter(x => x.clientId === rec.id).forEach(x => save(c, Object.assign({}, x, { clientName: rec.name }))));
     toast('Client saved'); go('#/client/' + rec.id);
   },
+  ratecard(form, data, id) {
+    if (!data.event) throw new Error('Type the event name.');
+    const packages = [];
+    for (let i = 0; i < 40; i++) {
+      if (!('p_name_' + i in data)) break;
+      const name = data['p_name_' + i], desc = data['p_desc_' + i], price = data['p_price_' + i];
+      delete data['p_name_' + i]; delete data['p_desc_' + i]; delete data['p_price_' + i];
+      if (!name && !price && !desc) continue;
+      if (!name) throw new Error('Package ' + (i + 1) + ' needs a name.');
+      packages.push({ name, desc, price: r2(num(price)) });
+    }
+    if (!packages.length) throw new Error('Add at least one package.');
+    const old = id !== 'new' ? get('ratecards', id) : null;
+    const rec = save('ratecards', Object.assign({}, old || { id: uid() }, data, { packages, sort: num(data.sort) }));
+    toast('Price list saved'); go('#/ratecard/' + rec.id);
+  },
   service(form, data, id) {
     const old = id !== 'new' ? get('services', id) : null;
     save('services', Object.assign({}, old || { id: uid(), sort: 100 }, data, { price: r2(num(data.price)) })); toast('Saved'); go('#/services');
@@ -1120,9 +1228,11 @@ const SUBMIT = {
     toast('Settings saved'); go('#/more');
   },
   async pin(form, data) {
-    if (!data.pin) { LS.del('pin'); toast('PIN lock is off'); go('#/more'); return; }
-    if (!/^\d{4,6}$/.test(data.pin)) throw new Error('Use 4 to 6 digits.');
-    LS.set('pin', await sha(data.pin)); toast('PIN lock is on'); go('#/more');
+    const pin = data['tb-newpin'];
+    if (!pin) { LS.del('pin'); toast('PIN lock is off'); go('#/more'); return; }
+    if (!/^\d{4,6}$/.test(pin)) throw new Error('Use 4 to 6 digits.');
+    LS.del('pinFails'); LS.del('pinUntil');
+    LS.set('pin', await sha(pin)); toast('PIN lock is on'); go('#/more');
   }
 };
 
@@ -1167,10 +1277,22 @@ let hiddenAt = 0;
 function lockScreen() {
   if (!LS.get('pin', null) || $('#lock')) return;
   const o = document.createElement('div'); o.className = 'overlay'; o.id = 'lock';
-  o.innerHTML = `<form class="box" autocomplete="off"><img src="logo.png" alt=""><h3>Enter your PIN</h3><input type="password" class="pinput" inputmode="numeric" pattern="[0-9]*" maxlength="6" autofocus><button class="btn primary block" style="margin-top:10px">Unlock</button><p class="small muted">Forgot it? Clear this site's data in the browser settings, then sign in again. Your records are safe in the Google Sheet.</p></form>`;
+  o.innerHTML = `<form class="box" autocomplete="off"><img src="logo.png" alt=""><h3>Enter your PIN</h3><input type="text" class="pinput masked" name="tb-unlock-${Date.now()}" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" autofocus><p class="small" id="pinwait" style="color:#B42318;min-height:1.2em;margin:6px 0 0"></p><button class="btn primary block" style="margin-top:10px">Unlock</button><p class="small muted">Forgot it? Clear this site's data in the browser settings, then sign in again. Your records are safe in the Google Sheet.</p></form>`;
   document.body.appendChild(o);
   const f = $('form', o), i = $('input', o); setTimeout(() => i.focus(), 50);
-  f.onsubmit = async e => { e.preventDefault(); if (await sha(i.value) === LS.get('pin', '')) o.remove(); else { f.classList.remove('shake'); void f.offsetWidth; f.classList.add('shake'); i.value = ''; } };
+  // wrong PINs: after 5 tries the lock waits 30 s, then 1, 2, 4... minutes (counts survive a reload)
+  const w = $('#pinwait', o);
+  const waitLeft = () => Math.max(0, LS.get('pinUntil', 0) - Date.now());
+  const tick = () => { const ms = waitLeft(); if (!$('#lock')) return; if (ms > 0) { w.textContent = 'Too many wrong tries. Wait ' + Math.ceil(ms / 1000) + ' s.'; setTimeout(tick, 1000); } else w.textContent = ''; };
+  tick();
+  f.onsubmit = async e => {
+    e.preventDefault();
+    if (waitLeft() > 0) { tick(); return; }
+    if (await sha(i.value) === LS.get('pin', '')) { LS.del('pinFails'); LS.del('pinUntil'); o.remove(); return; }
+    const n = (LS.get('pinFails', 0) || 0) + 1; LS.set('pinFails', n);
+    if (n >= 5) { LS.set('pinUntil', Date.now() + 30000 * Math.pow(2, Math.min(n - 5, 6))); tick(); }
+    f.classList.remove('shake'); void f.offsetWidth; f.classList.add('shake'); i.value = '';
+  };
 }
 // ---- Google sign-in (only the emails in the Sheet's Users tab are let in)
 function showLogin(msg) {
@@ -1217,7 +1339,7 @@ async function signOut() {
   const left = Object.keys(OUTBOX).length;
   if (!confirm(left ? left + ' change(s) are NOT saved to the Google Sheet yet and will be lost. Sign out anyway?' : 'Sign out of this device? Your records stay safe in the Google Sheet.')) return;
   try { if (CONN) await api({ action: 'logout' }); } catch (e) { /* signed out on this device anyway */ }
-  ['db', 'outbox', 'lastPull', 'lastOk', 'session', 'me', 'syncedUrl', 'pin'].forEach(k => LS.del(k));
+  ['db', 'outbox', 'lastPull', 'lastOk', 'session', 'me', 'syncedUrl', 'pin', 'pinFails', 'pinUntil'].forEach(k => LS.del(k));
   location.hash = '#/home'; location.reload();
 }
 

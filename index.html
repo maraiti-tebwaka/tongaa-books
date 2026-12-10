@@ -23,7 +23,8 @@
   --r:14px; --nav:64px; --safe-b:env(safe-area-inset-bottom,0px);
 }
 *{box-sizing:border-box}
-html,body{margin:0;padding:0}
+html,body{margin:0;padding:0;overscroll-behavior-y:none}
+.masked{-webkit-text-security:disc;text-security:disc}
 body{font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
 button,input,select,textarea{font:inherit;color:inherit}
 a{color:var(--blue)}
@@ -162,6 +163,19 @@ table.t td.n,table.t th.n{text-align:right}
 .doc-sum .tot{border-top:2px solid #111;margin-top:4px;padding-top:7px;font-weight:800;font-size:16px}
 .doc-sum .due{background:#EAF0F7;margin:6px -8px 0;padding:8px;border-radius:6px;font-weight:800;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 .doc-box{border:1px solid #E3E3E3;border-radius:8px;padding:10px 12px;margin:12px 0 0;white-space:pre-line}
+.rc .rc-event{font-size:24px;font-weight:800;color:#1A2433;margin:4px 0 4px;letter-spacing:.02em}
+.rc .doc-body{padding:22px 26px 10px}
+.rc-cover{background:#EAF0F7;border-radius:10px;padding:14px 18px;margin:4px 0 18px;font-size:16px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.rc-cover h4,.rc-pay h4{margin:0 0 6px}
+.rc-table th{font-size:12.5px!important;padding:10px 12px!important}
+.rc-table td{padding:18px 12px!important;vertical-align:top}
+.rc-name{font-weight:800;font-size:18px}
+.rc-table .desc{font-size:14.5px;color:#4A4F57;margin-top:4px;line-height:1.45}
+.rc-price{font-size:26px;font-weight:800;color:var(--brand);white-space:nowrap}
+.rc-aud{font-size:12.5px;color:#777;margin:8px 2px 0}
+.rc .doc-box{font-size:14.5px;padding:14px 18px;margin-top:18px}
+.rc-pay{white-space:normal}.rc-pay ul{margin:4px 0 0;padding-left:20px}.rc-pay li{margin:4px 0}
+.rc-contact{text-align:center;margin:24px 0 6px;font-size:15px;line-height:1.7}
 .doc-box h4{margin:0 0 3px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#6B6B6B}
 .doc-foot{text-align:center;font-size:11.5px;color:#666;padding:14px 18px 16px;border-top:1px solid #EEE;margin-top:14px}
 .doc-foot b{color:#111}
@@ -234,8 +248,11 @@ table.t td.n,table.t th.n{text-align:right}
 }
 @media (max-width:420px){.doc-parties{grid-template-columns:1fr}.doc-head{padding:14px}.doc-head img{height:74px}.doc-title h1{font-size:19px}.stat .v{font-size:19px}}
 @media print{
-  @page{size:A4;margin:10mm}
-  body{background:#fff}
+  @page{size:A4 portrait;margin:12mm}
+  html,body{width:auto;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .doc tr,.doc-box,.doc-sum,.doc-parties{break-inside:avoid;page-break-inside:avoid}
+  .doc-parties{grid-template-columns:1fr 1fr!important}
+  .doc-head{padding:18px 22px 14px}.doc-title h1{font-size:24px}
   .top,.nav,.noprint,.fab,.toast,.update,.overlay{display:none!important}
   main{max-width:none;padding:0;margin:0}
   .doc{box-shadow:none;border-radius:0;margin:0;font-size:12.5px;max-width:none}
